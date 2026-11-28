@@ -15,6 +15,8 @@ from . import macos
 from .github import stage_repository
 from .hardware import UNKNOWN, detect_hardware, find_tool, is_local_drive, run_executable, run_tool
 from .inspection import inspect_repository
+from .run_plan import plan_status, system_tool_blockers
+from .system_tools import check_ffmpeg
 
 # Isolated mode avoids importing project packages or running Python site startup files.
 PYTHON_PROBE = r"""
@@ -230,3 +232,21 @@ def inspect_target(target, *, remote=False, python_executable=None):
     else:
         results["utilities"] = {"winget": bool(find_tool("winget.exe"))}
     return results
+
+
+def recheck_ffmpeg(report):
+    checks = report["system_tools"]
+    previous = next((check for check in checks if check["command"] == "ffmpeg"), None)
+    if previous is None:
+        return report
+    current = {key: previous[key] for key in ("source", "line", "kind", "command")}
+    current.update(check_ffmpeg())
+    checks = [current if check is previous else check for check in checks]
+    options = []
+    for option in report["run_plan"]["options"]:
+        if option["kind"] == "default":
+            blockers = [finding for finding in option["blockers"] if finding["kind"] != "system_tool"]
+            blockers.extend(system_tool_blockers(checks))
+            option = dict(option, blockers=blockers, status=plan_status(blockers, option["pending"]))
+        options.append(option)
+    return dict(report, system_tools=checks, run_plan=dict(report["run_plan"], options=options))

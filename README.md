@@ -10,11 +10,11 @@
 
 ## 下载桌面版
 
-| 你的电脑 | 试用版 v0.1.1 |
+| 你的电脑 | 试用版 v0.2.0 |
 | --- | --- |
-| Windows 64 位（x64） | [下载 EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.1.1/RepoHealth-Windows-x64.exe) |
-| Mac · Apple 芯片（M 系列） | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.1.1/RepoHealth-macOS-Apple-Silicon.zip) |
-| Mac · Intel 芯片 | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.1.1/RepoHealth-macOS-Intel.zip) |
+| Windows 64 位（x64） | [下载 EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-Windows-x64.exe) |
+| Mac · Apple 芯片（M 系列） | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Apple-Silicon.zip) |
+| Mac · Intel 芯片 | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Intel.zip) |
 
 Windows 直接打开 EXE。Mac 先在「关于本机」确认芯片，解压后打开 `RepoHealth.app`。Mac 试用版尚未经过 Apple 公证，首次打开可能被系统拦截。
 
@@ -23,10 +23,10 @@ Windows 直接打开 EXE。Mac 先在「关于本机」确认芯片，解压后�
 ## 第一次使用
 
 1. 打开 RepoHealth，粘贴一个公开 GitHub 仓库的首页链接，或点「选文件夹」。
-2. 点「检查」。先看「检查结果」找出阻碍，再看「解决方法」了解下一步。
+2. 点「检查」。先看当前方案的阻碍，再看「解决方法」。想用 CPU、GPU 或独立版里的其他方式时，点「切换运行方案」。
 3. 按提示处理后点「重新检查」。如果把依赖装到了另一个 Python 环境，先点「选择 Python」切换到那个环境。
 
-**想试一个项目？** 可以复制 [Whisper 的 GitHub 链接](https://github.com/openai/whisper)。如果当前环境找不到 FFmpeg，报告会指出这一项，给出安装指引，并在检测到适用的安装工具时提供可复制的命令。
+**想试一个项目？** 可以复制 [Whisper 的 GitHub 链接](https://github.com/openai/whisper)。如果 FFmpeg 不可用，按安装指引处理，再在检查结果里点「验证 FFmpeg」。通过后会显示检测到的版本。
 
 ## 它能检查什么
 

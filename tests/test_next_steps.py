@@ -1,4 +1,4 @@
-from repohealth.next_steps import next_steps
+from repohealth.next_steps import next_steps, preferred_option
 from repohealth.solutions import install_solution, named_installation
 
 
@@ -31,6 +31,19 @@ def test_whisper_actions_group_dependencies_and_offer_installation_guide():
     assert [item["title"] for item in actions] == ["先配置 FFmpeg", "补齐 Python 依赖"]
     assert actions[0]["url"].endswith("/README.md#L32")
     assert actions[1]["url"].endswith("/README.md#L22")
+    assert "验证 FFmpeg" in actions[0]["detail"]
+
+
+def test_selected_cpu_option_does_not_show_gpu_solutions():
+    cpu = {"kind": "cpu", "name": "CPU mode", "source": "README.md", "line": 4,
+           "status": "checks_passed", "blockers": [], "pending": []}
+    gpu = {"kind": "gpu", "name": "GPU mode", "source": "README.md", "line": 9,
+           "status": "blocked", "blockers": [{"kind": "cuda_toolkit", "source": "README.md", "line": 10}],
+           "pending": []}
+    report = example("owner/project", [gpu, cpu], first_to_try={"name": "CPU mode", "line": 4})
+    assert preferred_option(report["run_plan"]) is cpu
+    assert [action["title"] for action in next_steps(report, cpu)] == ["先尝试 CPU mode"]
+    assert "CUDA Toolkit" in next_steps(report, gpu)[0]["title"]
 
 
 def test_standalone_action_opens_same_repository_release_page():

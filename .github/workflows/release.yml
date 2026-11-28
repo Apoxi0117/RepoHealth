@@ -50,7 +50,7 @@ jobs:
           REPOHEALTH_ASSET: ${{ matrix.asset }}
           REPOHEALTH_MAC_ARCH: ${{ matrix.mac_arch }}
         run: |
-          python -m pytest -q tests/test_macos.py
+          python -m pytest -q tests/test_macos.py tests/test_system_tools.py tests/test_next_steps.py
           python -m repohealth --format json > hardware.json
           python -c 'import json, os; from pathlib import Path; report = json.loads(Path("hardware.json").read_text()); assert report["os"]["architecture"] == os.environ["REPOHEALTH_MAC_ARCH"]; assert isinstance(report["cpu"]["logical_cores"], int); assert isinstance(report["ram"]["total_bytes"], int); assert isinstance(report["disk"]["free_bytes"], int)'
           REPOHEALTH_PYTHON="$(command -v python)" bash Build-RepoHealth-Mac.command --no-open

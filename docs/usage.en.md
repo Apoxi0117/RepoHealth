@@ -77,4 +77,4 @@ $manifest = (Resolve-Path -LiteralPath desktop.manifest).Path
 
 ## Run tests
 
-Install `requirements-dev.txt` and run `python -B -m pytest -q` with the Windows test environment's Python. On macOS, run `python -m pytest -q tests/test_macos.py` with the test environment activated, as the release build does.
+Install `requirements-dev.txt` and run `python -B -m pytest -q` with the Windows test environment's Python. On macOS, run `python -m pytest -q tests/test_macos.py tests/test_system_tools.py tests/test_next_steps.py` with the test environment activated, as the release build does.

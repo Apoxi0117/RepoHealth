@@ -19,6 +19,17 @@ def source_reference(kind, source, reason, line=None):
     return result
 
 
+def system_tool_blockers(checks):
+    return [
+        source_reference(check["kind"], check["source"], check["reason"], check.get("line"))
+        for check in checks if check["status"] in {"missing", "unusable"}
+    ]
+
+
+def plan_status(blockers, pending):
+    return "blocked" if blockers else "needs_verification" if pending else "checks_passed"
+
+
 def select_manifest(root, declarations, readme, groups):
     if not declarations:
         choices = [(kind, path) for (kind, path), group in groups.items() if group["status"] != "missing"]
@@ -207,14 +218,10 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
                 "hardware_scope", readme, "Confirm which README hardware statements apply to this option."
             ))
         if mode["kind"] == "default":
-            blockers.extend(
-                source_reference(check["kind"], check["source"], check["reason"], check["line"])
-                for check in system_tools if check["status"] == "missing"
-            )
-        status = "blocked" if blockers else "needs_verification" if pending else "checks_passed"
+            blockers.extend(system_tool_blockers(system_tools))
         option = {field: mode[field] for field in ("name", "kind", "source", "line") if field in mode}
         option.update(
-            status=status, dependency_source=dependency_source, blockers=blockers, pending=pending
+            status=plan_status(blockers, pending), dependency_source=dependency_source, blockers=blockers, pending=pending
         )
         options.append(option)
     passed = [option for option in options if option["status"] == "checks_passed"]

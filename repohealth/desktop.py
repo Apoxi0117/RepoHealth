@@ -12,9 +12,9 @@ from pathlib import Path
 from tkinter import filedialog
 
 from .hardware import UNKNOWN, detect_hardware
-from .next_steps import github_evidence_url, next_steps, option_name
-from .recheck import compare_reports
-from .session import available_pythons, inspect_python, inspect_target, local_python
+from .next_steps import github_evidence_url, next_steps, option_name, preferred_option
+from .recheck import compare_reports, option_key
+from .session import available_pythons, inspect_python, inspect_target, local_python, recheck_ffmpeg
 
 BG = "#F2F5F2"
 PAPER = "#FFFFFF"
@@ -72,20 +72,14 @@ def size_window(window, scale, preferred, minimum):
     window.minsize(min(width, round(minimum[0] * scale)), min(height, round(minimum[1] * scale)))
 
 
-def project_summary(plan):
-    choice = plan.get("first_to_try")
-    if choice:
-        return f"可以先试 {option_name(choice['name'])}", "已纳入的检查通过，实际启动仍待验证。"
-    portable = plan.get("portable_to_check")
-    if portable:
-        return f"优先核对 {option_name(portable['name'])}", "找到与你的电脑相关的便携方案，实际启动仍待验证。"
-    if plan["options"] and all(option["status"] == "blocked" for option in plan["options"]):
-        return "发现运行阻碍", "先看下面显示的主要原因，需要时再展开细节。"
-    if any(option["status"] == "checks_passed" for option in plan["options"]):
-        return "已有方案通过检查", "比较下方方案，选择你想进一步验证的方式。"
-    if any(item["kind"] == "dependency_source" for option in plan["options"] for item in option["pending"]):
-        return "安装方式需要确认", "项目文档提供的安装做法还需要核对。"
-    return "运行条件还需确认", "展开方案可查看原因和原始说明。"
+def project_summary(option):
+    if option is None:
+        return "运行条件还需确认", "项目文档中没有可显示的运行方案。"
+    if option["status"] == "blocked":
+        return "当前方案有运行阻碍", "先看检查结果，再按解决方法处理。"
+    if option["status"] == "checks_passed":
+        return "当前方案通过检查", "已纳入的检查通过，可以按项目说明验证启动。"
+    return "当前方案还需核对", "展开当前方案可查看待核对事项和原始说明。"
 
 
 def option_order(option):
@@ -133,6 +127,7 @@ def finding_text(finding, report, *, blocked=False):
         "Verify that CPU execution launches on this computer.": "需要验证 CPU 方案能否在这台电脑上启动。",
         "Verify that this release launches on your computer.": "需要验证这个版本能否在本机启动。",
         "Required command ffmpeg was not found on the current PATH.": "项目需要 FFmpeg，目前找不到可用的 ffmpeg 命令。",
+        "Found ffmpeg, but the version command did not complete successfully.": "找到了 FFmpeg，但版本检查未通过。",
         "NVIDIA GPU data could not be verified.": "暂时无法确认 NVIDIA 显卡信息。",
         "CUDA Toolkit version could not be verified.": "暂时无法确认本机 CUDA Toolkit 版本。",
         "Confirm which README hardware statements apply to this option.": "安装说明中的部分硬件要求还需要人工核对。",
@@ -192,7 +187,9 @@ class Desktop:
         self.hardware_frame = None
         self.python_executable = None
         self.last_report = None
+        self.last_comparison = None
         self.last_target = ""
+        self.selected_option = None
         self.target = tk.StringVar()
         self.status = tk.StringVar(value="")
         self.python_selection = tk.StringVar(value="Python 环境  自动识别")
@@ -390,6 +387,11 @@ class Desktop:
             lambda: (target, inspect_target(target, remote=remote, python_executable=python)),
         )
 
+    def verify_ffmpeg(self):
+        if self.last_report and str(self.entry.cget("state")) != "disabled":
+            report = self.last_report
+            self.work("正在验证 FFmpeg…", "ffmpeg", lambda: recheck_ffmpeg(report))
+
     def show_computer(self):
         if self.hardware_frame is not None:
             self.root.update_idletasks()
@@ -439,10 +441,18 @@ class Desktop:
                 self.label(frame, "暂时无法完成检查", bg=PAPER, bold=True, size=15).pack(anchor="w")
                 self.label(frame, value, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(6, 0))
         elif purpose == "report":
-            self.last_target, report = value
-            comparison = compare_reports(self.last_report, report)
+            target, report = value
+            self.last_comparison = compare_reports(self.last_report, report)
+            if target != self.last_target:
+                self.selected_option = None
+            self.last_target = target
             self.last_report = report
-            self.render_report(report, comparison)
+            self.render_report(report)
+        elif purpose == "ffmpeg":
+            self.last_report = value
+            self.last_comparison = None
+            self.render_report(value)
+            self.status.set("FFmpeg 验证完成。")
         elif purpose == "environments":
             self.show_environment_options(value)
         elif purpose == "computer":
@@ -450,10 +460,17 @@ class Desktop:
             self.render_hardware(value)
         self.root.after(70, self.poll)
 
-    def render_report(self, report, comparison=None):
+    def render_report(self, report):
         self.clear()
         github = report.get("github")
-        title, detail = project_summary(report["run_plan"])
+        plan = report["run_plan"]
+        selected = next(
+            (option for option in plan["options"] if option_key(option) == self.selected_option), None,
+        )
+        if selected is None:
+            self.selected_option = None
+            selected = preferred_option(plan)
+        title, detail = project_summary(selected)
         lead = self.card("#E4F0E8")
         self.label(lead, report["repository"], size=10, bg="#E4F0E8", color=ACCENT, wrap=True).pack(anchor="w")
         self.label(lead, title, size=20, bold=True, bg="#E4F0E8", wrap=True).pack(anchor="w", pady=(3, 0))
@@ -469,29 +486,26 @@ class Desktop:
                 lead, environment["executable"], size=9, bg="#E4F0E8", color=MUTED, wrap=True,
             ).pack(anchor="w")
 
-        if comparison:
-            self.render_comparison(comparison)
-        preferred = report["run_plan"].get("first_to_try") or report["run_plan"].get("portable_to_check")
-        ordered = sorted(
-            report["run_plan"]["options"],
-            key=lambda item: -1 if preferred and all(item.get(key) == value for key, value in preferred.items())
-            else option_order(item),
-        )
-        relevant, unmatched = split_options(ordered)
         self.label(self.content, "检查结果", size=14, bold=True, bg=BG).pack(
             anchor="w", pady=(self.px(2), self.px(6)),
         )
-        for option in relevant:
-            self.render_option(option, report)
-        if unmatched:
+        if selected is not None:
+            self.render_option(selected, report)
+        alternatives = sorted((option for option in plan["options"] if option is not selected), key=option_order)
+        if alternatives:
             section = self.card()
             self.expand_section(
-                section, f"查看未匹配本机显卡的方案（{len(unmatched)}）",
-                lambda parent: self.render_unmatched(parent, unmatched, report),
+                section, f"切换运行方案（另有 {len(alternatives)} 个）",
+                lambda parent: self.render_option_choices(parent, alternatives),
             )
-        actions = next_steps(report)
+        actions = next_steps(report, selected)
         if actions:
             self.render_next_steps(actions)
+        if self.last_comparison:
+            self.expand_section(
+                self.card(), "查看与上次检查的变化",
+                lambda parent: self.render_comparison(parent, self.last_comparison),
+            )
         self.render_hardware(report["computer"])
 
     def render_next_steps(self, actions):
@@ -556,9 +570,7 @@ class Desktop:
         self.set_python({"path": str(path), "label": "刚创建的项目环境"})
         self.start_inspection(recheck=True)
 
-    def render_comparison(self, comparison):
-        frame = self.card()
-        self.label(frame, "与上次相比", size=14, bold=True, bg=PAPER).pack(anchor="w")
+    def render_comparison(self, frame, comparison):
         status = comparison["status"]
         notes = {
             "revision_changed": "上游仓库版本变了，以下显示这次的结果。",
@@ -580,9 +592,19 @@ class Desktop:
                 binding = f"{title} {len(items)} 项 · {names}{suffix}"
                 self.label(frame, binding, bg=PAPER, wrap=True).pack(anchor="w", pady=(5, 0))
 
-    def render_unmatched(self, parent, options, report):
-        for option in options:
-            self.render_option(option, report, parent=parent)
+    def render_option_choices(self, parent, options):
+        relevant, unmatched = split_options(options)
+        for option in relevant + unmatched:
+            label = option_status(option)[0]
+            self.button(
+                parent, f"{option_name(option['name'])} · {label}",
+                lambda value=option_key(option): self.select_option(value), track=False,
+            ).pack(anchor="w", pady=(3, 0))
+
+    def select_option(self, key):
+        if self.last_report and str(self.entry.cget("state")) != "disabled":
+            self.selected_option = key
+            self.render_report(self.last_report)
 
     def expand_section(self, parent, caption, render):
         inner = None
@@ -602,12 +624,8 @@ class Desktop:
         button = self.button(parent, caption, toggle, track=False)
         button.pack(anchor="w", pady=(3, 0))
 
-    def render_option(self, option, report, *, parent=None):
-        if parent is None:
-            frame = self.card()
-        else:
-            frame = tk.Frame(parent, bg=PAPER, pady=7)
-            frame.pack(fill="x")
+    def render_option(self, option, report):
+        frame = self.card()
         top = tk.Frame(frame, bg=PAPER)
         top.pack(fill="x")
         label, tint, text = option_status(option)
@@ -630,8 +648,23 @@ class Desktop:
                 detail_button.configure(text="收起详情")
 
         portable = option.get("portable")
-        blockers = finding_groups(option["blockers"], report, blocked=True)
+        ffmpeg = next((check for check in report["system_tools"] if check["command"] == "ffmpeg"), None)
+        if option["kind"] != "default":
+            ffmpeg = None
+        if ffmpeg:
+            row = tk.Frame(frame, bg=PAPER)
+            row.pack(fill="x", pady=(6, 0))
+            self.button(row, "验证 FFmpeg", self.verify_ffmpeg, track=False).pack(side="right")
+            available = ffmpeg["status"] == "satisfied"
+            message = f"FFmpeg 可用 · {ffmpeg['version']}" if available else finding_text(ffmpeg, report)
+            self.label(
+                row, message, bg=PAPER, color=ACCENT if available else INK, wrap=True,
+            ).pack(side="left", fill="x", expand=True)
+        blockers = finding_groups([
+            item for item in option["blockers"] if not (ffmpeg and item["kind"] == "system_tool")
+        ], report, blocked=True)
         pending = finding_groups(relevant_pending(option), report)
+        summaries = []
         if portable:
             if portable["adapters"]:
                 summary = f"检测到 {'、'.join(portable['adapters'])} · 自带 Python"
@@ -645,15 +678,20 @@ class Desktop:
                 summary = "自带 Python · 显卡匹配待确认"
         elif blockers:
             summary = blockers[0]["text"]
-        elif option["status"] == "checks_passed":
+        elif option["status"] == "checks_passed" and not ffmpeg:
             summary = "当前环境已通过纳入的检查"
-        else:
+        elif option["status"] == "needs_verification":
             summary = pending[0]["text"] if pending else "部分要求还需核对。"
-        summaries = [summary]
+        else:
+            summary = None
+        if summary:
+            summaries.append(summary)
         if not portable:
             summaries.extend(group["text"] for group in blockers[1:2])
         for text in summaries:
             self.label(frame, text, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(5, 0))
+        if ffmpeg and ffmpeg["status"] != "satisfied":
+            summaries.append(message)
 
     def render_details(self, details, option, report, summaries):
         if option.get("dependency_source"):

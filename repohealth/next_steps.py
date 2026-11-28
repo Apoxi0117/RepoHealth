@@ -72,6 +72,19 @@ def find_option(options, reference):
     ), None) if reference else None
 
 
+def preferred_option(plan):
+    options = plan["options"]
+    for key in ("first_to_try", "portable_to_check"):
+        choice = find_option(options, plan.get(key))
+        if choice is not None:
+            return choice
+    rank = {"checks_passed": 0, "needs_verification": 1, "blocked": 2}
+    candidates = [option for option in options if option["kind"] != "portable"]
+    return min(candidates or options, key=lambda option: (
+        rank[option["status"]], len(option["blockers"]), len(option["pending"]),
+    ), default=None)
+
+
 def asset_name(url):
     try:
         name = unquote(urlsplit(url).path.rsplit("/", 1)[-1]) if url else ""
@@ -80,24 +93,25 @@ def asset_name(url):
     return name if name and name.isprintable() else ""
 
 
-def next_steps(report):
+def next_steps(report, selected=None):
     github = report.get("github")
     mac = report.get("environment", {}).get("platform") == "macos"
     shell = "终端" if mac else "PowerShell"
     plan = report["run_plan"]
-    options = plan["options"]
-    ready = find_option(options, plan.get("first_to_try"))
-    if ready:
+    if selected is None:
+        selected = preferred_option(plan)
+    if selected is None:
+        return []
+    if selected["status"] == "checks_passed" and selected["kind"] != "default":
         return [action(
-            github, f"先尝试 {option_name(ready['name'])}",
+            github, f"先尝试 {option_name(selected['name'])}",
             "按项目说明启动。当前检查已经通过，启动结果还需要实际验证。",
-            ready, "查看方案说明",
+            selected, "查看方案说明",
         )]
 
-    portable = find_option(options, plan.get("portable_to_check"))
-    if portable:
-        name = option_name(portable["name"])
-        build = portable["portable"]
+    if selected["kind"] == "portable":
+        name = option_name(selected["name"])
+        build = selected["portable"]
         filename = asset_name(build.get("download_url"))
         if build["adapter_match"] == "platform_match":
             url = release_page(github, build["download_url"])
@@ -105,20 +119,15 @@ def next_steps(report):
                 github, f"先看 {name}",
                 f"在项目发布页找到 {filename or '对应的系统版本'}，下载后按发布说明运行。"
                 "安装包自带运行环境，启动还需要在本机验证。",
-                portable, f"查看 {name}", url,
+                selected, f"查看 {name}", url,
             )]
         return [action(
             github, f"先看 {name}",
             f"按项目说明下载 {filename}，解压后用说明里的启动方式。" if filename
-            else "按项目说明下载并解压便携版，再选择说明里的 CPU 启动方式。",
-            portable, f"查看 {name}说明",
+            else "按项目说明下载并解压便携版，再用说明里的方式启动。",
+            selected, f"查看 {name}说明",
         )]
 
-    source_options = [option for option in options if option["kind"] != "portable"]
-    rank = {"checks_passed": 0, "needs_verification": 1, "blocked": 2}
-    if not source_options:
-        return []
-    selected = min(source_options, key=lambda option: (rank[option["status"]], len(option["blockers"])))
     install = next((item for item in selected["pending"] if item["kind"] == "dependency_source"), None)
     if not install:
         selected_manifest = selected.get("dependency_source")
@@ -149,7 +158,7 @@ def next_steps(report):
     if tool:
         item = action(
             github, "先配置 FFmpeg",
-            f"本机目前找不到 ffmpeg 命令。安装后，在新的{shell}窗口输入 ffmpeg -version 验证。",
+            "按说明配置 FFmpeg，完成后回到检查结果点「验证 FFmpeg」。",
             tool, "查看 FFmpeg 安装说明",
         )
         item["manual_url"] = "https://ffmpeg.org/download.html#build-" + ("mac" if mac else "windows")
@@ -163,10 +172,10 @@ def next_steps(report):
             command = "winget install --id Gyan.FFmpeg --exact --source winget"
         if command:
             item.update(command=command,
-                        detail=f"复制命令，打开{shell}粘贴并执行。安装后，在新窗口输入 ffmpeg -version。",
-                        after="看到 FFmpeg 版本号后，回到 RepoHealth 点「重新检查」。")
+                        detail=f"复制命令，打开{shell}粘贴并执行。",
+                        after="安装后回到检查结果点「验证 FFmpeg」。")
         elif mac:
-            item["after"] = "打开下载页，按 macOS 的安装步骤操作，再用终端验证。"
+            item["after"] = "打开下载页，按 macOS 的安装步骤操作。"
         else:
             item["after"] = "下载 Windows 版本并解压，把里面的 bin 文件夹加到 Windows 的用户 Path，再验证。"
         steps.append(item)
@@ -219,8 +228,8 @@ def next_steps(report):
     if selected["status"] == "checks_passed":
         return [action(github, "查看项目的启动方式", "已纳入的检查通过，可以按说明验证实际启动。", install)]
     if blockers:
-        return [action(github, "先解决已确认的阻碍", "展开下方方案查看原因，再按项目说明处理。", install)]
+        return [action(github, "先解决已确认的阻碍", "展开上方方案查看原因，再按项目说明处理。", install)]
     return [action(
-        github, "确认适合本机的安装方式", "项目说明里还有需要核对的条件。先选定一种方式，再检查。",
+        github, "核对当前方案的要求", "展开上方方案查看待核对事项和项目原文。",
         install,
     )]

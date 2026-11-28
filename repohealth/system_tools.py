@@ -43,6 +43,24 @@ def find_registered_tool(name):
     return None
 
 
+def check_ffmpeg():
+    if sys.platform == "darwin":
+        tool = macos.find_command("ffmpeg")
+    elif sys.platform == "win32":
+        tool = hardware.find_tool("ffmpeg.exe") or find_registered_tool("ffmpeg.exe")
+    else:
+        tool = None
+    if tool is None:
+        return {"status": "missing", "reason": "Required command ffmpeg was not found on the current PATH."}
+    result = hardware.run_executable(tool, "-version", timeout=5)
+    if result and result[0] == 0:
+        output = result[1].decode("utf-8", errors="replace")
+        version = re.search(r"^ffmpeg version ([\w.+:~-]{1,100})(?=\s|$)", output, re.MULTILINE)
+        if version:
+            return {"status": "satisfied", "reason": "The ffmpeg command is available.", "version": version[1]}
+    return {"status": "unusable", "reason": "Found ffmpeg, but the version command did not complete successfully."}
+
+
 def check_system_tools(readme):
     if not readme or sys.platform not in {"win32", "darwin"}:
         return []
@@ -51,17 +69,11 @@ def check_system_tools(readme):
             continue
         text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).strip().replace("`", "").replace("**", "")
         if REQUIRED_FFMPEG.match(text) and not re.search(r"\b(?:optional|if|unless)\b", text, re.I):
-            if sys.platform == "darwin":
-                tool = macos.find_command("ffmpeg")
-            else:
-                tool = hardware.find_tool("ffmpeg.exe") or find_registered_tool("ffmpeg.exe")
             return [{
                 "source": "README.md",
                 "line": number,
                 "kind": "system_tool",
-                "status": "satisfied" if tool else "missing",
                 "command": "ffmpeg",
-                "reason": "The ffmpeg command is available." if tool
-                else "Required command ffmpeg was not found on the current PATH.",
+                **check_ffmpeg(),
             }]
     return []
