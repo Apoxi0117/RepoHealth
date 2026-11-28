@@ -1,5 +1,7 @@
 # RepoHealth
 
+[English](README.en.md) · 简体中文
+
 **这个 GitHub 项目，我的电脑能跑吗？**
 
 把公开 GitHub 项目链接粘贴进去，或者选一个已经下载的项目文件夹。RepoHealth 会对照项目说明和你的电脑配置，告诉你**卡在哪、接下来怎么做、还有什么需要核对**。

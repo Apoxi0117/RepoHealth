@@ -1,6 +1,6 @@
 # 命令行、源码运行与打包
 
-[返回项目首页](../README.md)
+[返回项目首页](../README.md) · [English](usage.en.md) · 简体中文
 
 ## 在 Mac 上从源码打包
 
