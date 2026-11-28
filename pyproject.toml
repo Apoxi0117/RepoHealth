@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repohealth"
+version = "0.2.0"
+description = "Check Python project requirements against your Windows or macOS computer."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "packaging>=24.2,<27",
+    'tomli>=2,<3; python_version < "3.11"',
+]
+
+[project.urls]
+Repository = "https://github.com/Apoxi0117/RepoHealth"
+
+[tool.setuptools]
+packages = ["repohealth"]

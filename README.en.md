@@ -18,6 +18,8 @@ Available for Windows and macOS. The current release focuses on **Python project
 
 On Windows, open the EXE. On Mac, check your chip in About This Mac, extract the ZIP, and open `RepoHealth.app`. macOS may block its first launch because the preview has not been notarized by Apple.
 
+The desktop download includes its own runtime. Running from source requires Python 3.8 or later.
+
 [Browse all releases and release notes](https://github.com/Apoxi0117/RepoHealth/releases)
 
 ## Get started
@@ -40,3 +42,12 @@ The current desktop app uses Chinese labels. The labels in parentheses below mat
 **Checks passed** means the conditions covered by the report are met. Launch the project to confirm it works. You decide whether to run any suggested install command. Public GitHub checks require internet access. Local folders can be checked offline, and your hardware details stay on your computer.
 
 [CLI, running from source, and packaging](docs/usage.en.md) · [Project progress (Chinese)](PROGRESS.md)
+
+## Run from source
+
+From the repository root, use a virtual environment with Python 3.8 or later to install RepoHealth and open the desktop app.
+
+~~~shell
+python -m pip install .
+python desktop_entry.py
+~~~
