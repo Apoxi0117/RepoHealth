@@ -1,0 +1,128 @@
+"""Locate hardware-related README text for manual interpretation."""
+
+import re
+
+from .manifests import read_manifest
+
+
+TOPICS = {
+    "gpu": re.compile(r"\b(?:GPUs?|NVIDIA|graphics cards?)\b|显卡", re.IGNORECASE),
+    "vram": re.compile(r"\b(?:VRAM|video memory|GPU memory)\b|显存", re.IGNORECASE),
+    "cuda": re.compile(r"\b(?:CUDA|cuDNN)\b", re.IGNORECASE),
+}
+MODE_HEADING = re.compile(
+    r"(?:(?P<cpu>CPU(?:-only)? mode|CPU-only|CPU\s*模式)|"
+    r"(?:GPU mode|NVIDIA GPU mode|CUDA mode|GPU\s*模式|CUDA\s*模式))"
+    r"(?:\s*\([^()]+\))?",
+    re.IGNORECASE,
+)
+SHELL_FENCES = {"", "bash", "sh", "shell", "console", "powershell", "pwsh", "cmd", "bat", "ps1"}
+PATH_ARGUMENT = r"""(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'`;&|<>]+)"""
+PIP_INSTALL = r"(?:\$\s+)?(?:(?:python3?|py)\s+-m\s+)?pip3?\s+install\s+"
+REQUIREMENTS_LABEL = re.compile(
+    rf"(?:requirements file|依赖清单)\s*[:：]\s*(?P<path>{PATH_ARGUMENT})", re.IGNORECASE
+)
+REQUIREMENTS_COMMAND = re.compile(
+    rf"{PIP_INSTALL}(?:-r\s+|--requirement(?:\s+|=))(?P<path>{PATH_ARGUMENT})", re.IGNORECASE
+)
+PROJECT_COMMAND = re.compile(rf"{PIP_INSTALL}(?:(?:-e|--editable)\s+)?\.", re.IGNORECASE)
+PROJECT_LABEL = re.compile(r"(?:dependencies|依赖)\s*[:：]\s*pyproject\.toml", re.IGNORECASE)
+PIP_INSTALL_PREFIX = re.compile(PIP_INSTALL, re.IGNORECASE)
+
+
+def installation_entry(text, line, allow_labels):
+    if allow_labels:
+        text = re.sub(r"^[-*]\s+", "", text)
+        if text.startswith("`") and text.endswith("`"):
+            text = text[1:-1]
+    requirements = REQUIREMENTS_COMMAND.fullmatch(text)
+    if not requirements and allow_labels:
+        requirements = REQUIREMENTS_LABEL.fullmatch(text)
+    if requirements:
+        return {"kind": "requirements", "line": line, "path": requirements["path"]}
+    if PROJECT_COMMAND.fullmatch(text) or (allow_labels and PROJECT_LABEL.fullmatch(text)):
+        return {"kind": "pyproject", "line": line, "path": "pyproject.toml"}
+    if PIP_INSTALL_PREFIX.match(text):
+        return {"kind": "unsupported", "line": line}
+    return None
+
+
+def read_markdown(directory, filename):
+    content, status = read_manifest(directory, filename)
+    if content is not None:
+        try:
+            return content.decode("utf-8-sig"), status
+        except UnicodeDecodeError:
+            status = "unreadable"
+    return None, status
+
+
+def read_hardware_notes(text, status):
+    mentions, modes, installations = [], [], []
+    if text is not None:
+        mentions, modes, installations = scan_hardware_notes(text)
+        status = "found" if mentions else "no_mentions"
+    return {"source": "README.md", "status": status, "mentions": mentions}, modes, installations
+
+
+def markdown_lines(text):
+    fence = None
+    language = None
+    visible = re.sub(r"<!--[\s\S]*?(?:-->|$)", lambda match: " " + "\n" * match[0].count("\n"), text)
+    for number, line in enumerate(visible.splitlines(), 1):
+        fence_line = re.match(r"^ {0,3}(~{3,}|`{3,})(.*)$", line)
+        if fence_line:
+            marker, suffix = fence_line.groups()
+            if fence is None:
+                fence = marker
+                language = suffix.strip().lower()
+            elif marker.startswith(fence) and not suffix.strip():
+                fence = None
+                language = None
+            continue
+        yield number, line, language
+
+
+def markdown_heading(line):
+    return re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*$", line)
+
+
+def scan_hardware_notes(text):
+    section = None
+    mentions, modes, active_modes = [], [], []
+    installations = []
+    for number, line, language in markdown_lines(text):
+        excerpt = line.strip()
+        if language is None or language in SHELL_FENCES:
+            installation = installation_entry(excerpt, number, allow_labels=language is None)
+            if installation:
+                scoped_installations = active_modes[-1][1]["installations"] if active_modes else installations
+                scoped_installations.append(installation)
+                continue
+        if language is not None:
+            continue
+        heading = markdown_heading(line)
+        if heading:
+            level = len(heading[1])
+            section = heading[2].strip()
+            while active_modes and active_modes[-1][0] >= level:
+                active_modes.pop()
+            match = MODE_HEADING.fullmatch(section)
+            if match:
+                mode = {
+                    "name": section,
+                    "line": number,
+                    "kind": "cpu" if match["cpu"] else "gpu",
+                    "hardware_lines": [],
+                    "installations": [],
+                }
+                modes.append(mode)
+                active_modes.append((level, mode))
+            continue
+        prose = re.sub(r"https?://[^\s)>]+", "", excerpt, flags=re.IGNORECASE)
+        topics = [name for name, pattern in TOPICS.items() if pattern.search(prose)]
+        if topics:
+            mentions.append({"line": number, "section": section, "topics": topics, "text": excerpt})
+            if active_modes:
+                active_modes[-1][1]["hardware_lines"].append(number)
+    return mentions, modes, installations
