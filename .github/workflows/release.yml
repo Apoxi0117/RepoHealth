@@ -54,7 +54,7 @@ jobs:
           python -m repohealth --format json > hardware.json
           python -c 'import json, os; from pathlib import Path; report = json.loads(Path("hardware.json").read_text()); assert report["os"]["architecture"] == os.environ["REPOHEALTH_MAC_ARCH"]; assert isinstance(report["cpu"]["logical_cores"], int); assert isinstance(report["ram"]["total_bytes"], int); assert isinstance(report["disk"]["free_bytes"], int)'
           REPOHEALTH_PYTHON="$(command -v python)" bash Build-RepoHealth-Mac.command --no-open
-          lipo -verify_arch "$REPOHEALTH_MAC_ARCH" dist-mac/RepoHealth.app/Contents/MacOS/RepoHealth
+          test "$(lipo -archs dist-mac/RepoHealth.app/Contents/MacOS/RepoHealth)" = "$REPOHEALTH_MAC_ARCH"
           mkdir -p release
           ditto -c -k --sequesterRsrc --keepParent dist-mac/RepoHealth.app "release/$REPOHEALTH_ASSET"
       - uses: actions/upload-artifact@v6
