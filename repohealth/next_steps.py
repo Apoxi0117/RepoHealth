@@ -3,6 +3,7 @@
 from shlex import quote as shell_quote
 from urllib.parse import quote, unquote, urlsplit
 
+from .github import CONNECTION_ERRORS
 from .solutions import install_solution, mac_path
 
 NAMES = {
@@ -149,12 +150,21 @@ def next_steps(report, selected=None):
                     manual_label="Python 官方下载")
         steps.append(item)
     elif any(item["kind"] == "python" for item in selected["pending"]):
-        steps.append(action(
-            github, "先确认 Python 版本",
-            "先按项目安装说明确认需要哪个 Python 版本，再为该版本准备依赖。",
-            install,
-        ))
+        manifest_status = report["python"].get("manifest_status")
+        if manifest_status in CONNECTION_ERRORS | {"rate_limited", "skipped_after_rate_limit", "http_error"}:
+            steps.append(action(
+                github, "重新读取项目的 Python 要求",
+                "这次未能从 GitHub 读取项目声明。等网络恢复或限流结束后，点「重新检查」。",
+                {"source": "pyproject.toml"},
+            ))
+        else:
+            steps.append(action(
+                github, "先确认 Python 版本",
+                "先按项目安装说明确认需要哪个 Python 版本，再为该版本准备依赖。",
+                install,
+            ))
     tool = next((item for item in blockers if item["kind"] == "system_tool"), None)
+    pending_tool = next((item for item in selected["pending"] if item["kind"] == "system_tool"), None)
     if tool:
         item = action(
             github, "先配置 FFmpeg",
@@ -179,6 +189,12 @@ def next_steps(report, selected=None):
         else:
             item["after"] = "下载 Windows 版本并解压，把里面的 bin 文件夹加到 Windows 的用户 Path，再验证。"
         steps.append(item)
+    elif pending_tool:
+        steps.append(action(
+            github, "复查 FFmpeg",
+            "暂时无法确认 FFmpeg 版本。可以在检查结果里点「验证 FFmpeg」再试。",
+            pending_tool, "查看 FFmpeg 安装说明",
+        ))
     packages = {item["missing_package"] for item in blockers if item.get("missing_package")}
     dependency_conflict = any(item["kind"] == "dependency" for item in blockers)
     if dependency_conflict and len(steps) < 2:

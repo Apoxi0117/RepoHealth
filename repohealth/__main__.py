@@ -88,6 +88,12 @@ def hardware_location(source, line, section):
     return f"{source}:{line}{context}"
 
 
+def check_label(check):
+    if check.get("scope") == "gpu":
+        return "Single GPU VRAM"
+    return CHECK_LABELS.get(check["kind"], check["kind"])
+
+
 def print_hardware_checks(evidence, checks):
     print(f"README hardware mentions: {evidence['status']}")
     for mention in evidence["mentions"]:
@@ -101,7 +107,7 @@ def print_hardware_checks(evidence, checks):
         unit = f" {check['actual_unit']}" if actual != UNKNOWN and "actual_unit" in check else ""
         reason = f"  {check['reason']}" if "reason" in check else ""
         print(
-            f"  {location}  {CHECK_LABELS[check['kind']]} {check['required']}  "
+            f"  {location}  {check_label(check)} {check['required']}  "
             f"[{check['status']}] (detected {actual}{unit}){reason}"
         )
 
@@ -164,11 +170,11 @@ def inspect_command(argv):
         )
     try:
         remote = "://" in args.repository
-        if remote or args.python is not None:
+        if remote or args.python is not None or sys.platform in {"win32", "darwin"}:
             from .session import inspect_target
 
-            selection = {"python_executable": args.python} if args.python is not None else {}
-            inspection = inspect_target(args.repository, remote=remote, **selection)
+            interpreter = args.python if args.python is not None else Path(sys.executable)
+            inspection = inspect_target(args.repository, remote=remote, python_executable=interpreter)
         else:
             inspection = inspect_repository(Path(args.repository), platform.python_version())
     except ValueError as error:
@@ -194,6 +200,7 @@ def inspect_command(argv):
     print_runtime_modes(inspection["runtime_modes"])
     print_dependency_checks(inspection["dependency_check"])
     print_hardware_checks(inspection["hardware_evidence"], inspection["hardware_checks"])
+    print("Runtime verification: not run (static checks only)")
     return 0
 
 

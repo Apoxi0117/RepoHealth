@@ -39,6 +39,22 @@ class DisplayDevice(ctypes.Structure):
     ]
 
 
+class WindowsVersion(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("major", wintypes.DWORD),
+        ("minor", wintypes.DWORD),
+        ("build", wintypes.DWORD),
+        ("platform", wintypes.DWORD),
+        ("service_pack", ctypes.c_wchar * 128),
+        ("service_pack_major", wintypes.WORD),
+        ("service_pack_minor", wintypes.WORD),
+        ("suite_mask", wintypes.WORD),
+        ("product_type", wintypes.BYTE),
+        ("reserved", wintypes.BYTE),
+    ]
+
+
 def detect_display_adapters():
     if sys.platform != "win32":
         return UNKNOWN
@@ -60,9 +76,47 @@ def detect_display_adapters():
 
 
 def windows_release(major, minor, build, product_type):
-    if (major, minor) != (10, 0) or product_type != 1:
+    if (major, minor) != (10, 0) or product_type != 1 or build < 10240:
         return UNKNOWN
     return "Windows 11" if build >= 22000 else "Windows 10"
+
+
+def detect_windows_version():
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            major = winreg.QueryValueEx(key, "CurrentMajorVersionNumber")[0]
+            minor = winreg.QueryValueEx(key, "CurrentMinorVersionNumber")[0]
+            # CurrentBuildNumber and ProductName can be overridden by compatibility settings.
+            build = int(winreg.QueryValueEx(key, "CurrentBuild")[0])
+            installation = winreg.QueryValueEx(key, "InstallationType")[0]
+        if isinstance(major, int) and isinstance(minor, int) and build > 0:
+            return {
+                "name": windows_release(major, minor, build, 1 if installation == "Client" else None),
+                "build": build,
+            }
+    except (OSError, TypeError, ValueError):
+        pass
+
+    # Compatibility mode can affect both GetVersionEx and RtlGetVersion.
+    version = WindowsVersion()
+    version.size = ctypes.sizeof(version)
+    try:
+        query = ctypes.windll.ntdll.RtlGetVersion
+        query.argtypes = [ctypes.POINTER(WindowsVersion)]
+        query.restype = ctypes.c_long
+        if query(ctypes.byref(version)) == 0 and version.build > 0:
+            return {
+                "name": windows_release(version.major, version.minor, version.build, version.product_type),
+                "build": version.build,
+            }
+    except (AttributeError, OSError):
+        pass
+    return {"name": UNKNOWN, "build": UNKNOWN}
 
 
 def detect_cpu():
@@ -138,6 +192,8 @@ def find_tool(name):
     for directory in directories:
         if not directory.is_absolute():
             continue
+        if name == "python.exe" and directory.name.casefold() == "windowsapps":
+            continue
         if sys.platform == "win32" and not is_local_drive(directory):
             continue
         candidate = directory / name
@@ -197,8 +253,11 @@ def parse_nvidia(output):
             "name": gpu.findtext("product_name", "").strip() or UNKNOWN,
             "vram_total_mib": int(vram[1]) if vram else UNKNOWN,
         })
-    if cards or root.findtext("attached_gpus", "").strip() == "0":
+    attached = root.findtext("attached_gpus", "").strip()
+    if cards or attached == "0":
         nvidia["gpus"] = cards
+    if cards and re.fullmatch(r"[0-9]{1,8}", attached) and len(cards) != int(attached):
+        nvidia["gpus_complete"] = False
     return nvidia
 
 
@@ -230,12 +289,8 @@ def detect_hardware(disk_path=Path(".")):
         return detect_macos(disk_path)
     if sys.platform != "win32":
         raise NotImplementedError("Hardware detection requires Windows or macOS.")
-    version = sys.getwindowsversion()
     return {
-        "os": {
-            "name": windows_release(version.major, version.minor, version.build, version.product_type),
-            "build": version.build,
-        },
+        "os": detect_windows_version(),
         "cpu": detect_cpu(),
         "ram": detect_ram(),
         "disk": detect_disk(disk_path),

@@ -72,6 +72,23 @@ def mac_path(value):
     return PurePosixPath(value)
 
 
+def environment_label(project, *, mac=False):
+    path_type = PurePosixPath if mac else PureWindowsPath
+    return re.sub(r"[^A-Za-z0-9-]", "-", path_type(project).name).strip("-")[:30] or "project"
+
+
+def solution_python(project, base, solution_home, *, mac=False):
+    parse_path = mac_path if mac else windows_path
+    home, python = parse_path(solution_home), parse_path(base)
+    if not home or not python:
+        return None
+    label = environment_label(project, mac=mac)
+    identity = f"{project}\0{python}"
+    digest = hashlib.sha256((identity if mac else identity.casefold()).encode()).hexdigest()[:10]
+    venv = home / "RepoHealth" / "Environments" / f"{label}-{digest}"
+    return venv / ("bin/python3" if mac else "Scripts/python.exe")
+
+
 def install_solution(report, option):
     if report["python"].get("status") != "satisfied":
         return None
@@ -114,15 +131,12 @@ def install_solution(report, option):
             "after": "完成后回到 RepoHealth 点「重新检查」。",
             "evidence": evidence,
         }
-    home = parse_path(environment.get("solution_home"))
-    if not home:
+    executable = solution_python(
+        report["repository"], str(python), environment.get("solution_home"), mac=mac,
+    )
+    if not executable:
         return None
-    project = report["repository"]
-    label = re.sub(r"[^A-Za-z0-9-]", "-", path_type(project).name).strip("-")[:30] or "project"
-    identity = f"{project}\0{python}"
-    digest = hashlib.sha256((identity if mac else identity.casefold()).encode()).hexdigest()[:10]
-    venv = home / "RepoHealth" / "Environments" / f"{label}-{digest}"
-    executable = venv / ("bin/python3" if mac else "Scripts/python.exe")
+    venv = executable.parent.parent
     install = f"{prefix}{literal(executable)} -m pip install {arguments}"
     setup = [
         f"if [ ! -x {literal(executable)} ]; then",

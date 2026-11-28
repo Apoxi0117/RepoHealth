@@ -51,6 +51,21 @@ def test_unknown_python_explains_why(tmp_path, toml, reason):
     assert check["reason"] == reason
 
 
+def test_no_project_table_is_distinct_from_invalid_toml(tmp_path):
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text("[tool.example]\nenabled = true\n", encoding="utf-8")
+    assert inspect_repository(tmp_path, "3.8.5")["python"]["manifest_status"] == "not_declared"
+    manifest.write_text("[project", encoding="utf-8")
+    assert inspect_repository(tmp_path, "3.8.5")["python"]["manifest_status"] == "invalid_toml"
+
+
+def test_unknown_environment_does_not_exclude_version_marked_dependency(tmp_path):
+    (tmp_path / "requirements.txt").write_text("example; python_version == '3.8'\n", encoding="utf-8")
+    result = inspect_repository(tmp_path, "unknown")
+    check, = result["dependency_check"]["requirements"]["checks"]
+    assert check["status"] == "unknown"
+
+
 def test_requirements_record_source_without_following_directives(tmp_path):
     (tmp_path / "requirements.txt").write_text(
         "# heading\n\n"

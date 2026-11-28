@@ -10,11 +10,11 @@
 
 ## 下载桌面版
 
-| 你的电脑 | 试用版 v0.2.0 |
+| 你的电脑 | 试用版 v0.3.0 |
 | --- | --- |
-| Windows 64 位（x64） | [下载 EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-Windows-x64.exe) |
-| Mac · Apple 芯片（M 系列） | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Apple-Silicon.zip) |
-| Mac · Intel 芯片 | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Intel.zip) |
+| Windows 64 位（x64） | [下载 EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-Windows-x64.exe) |
+| Mac · Apple 芯片（M 系列） | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-macOS-Apple-Silicon.zip) |
+| Mac · Intel 芯片 | [下载 ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-macOS-Intel.zip) |
 
 Windows 直接打开 EXE。Mac 先在「关于本机」确认芯片，解压后打开 `RepoHealth.app`。Mac 试用版尚未经过 Apple 公证，首次打开可能被系统拦截。
 

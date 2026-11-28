@@ -29,7 +29,7 @@ def test_cpu_and_gpu_use_different_install_manifests(tmp_path, monkeypatch):
         "gpus": [{"vram_total_mib": 4096}], "driver_cuda_version": "12.8",
     })
     create(tmp_path, "## CPU mode\n~~~powershell\npython -m pip install -r requirements-cpu.txt\n"
-           "~~~\n## GPU mode\nMinimum VRAM: 8 GiB\nRequirements file: requirements-gpu.txt\n")
+           "~~~\n## GPU mode\nMinimum NVIDIA VRAM: 8 GiB\nRequirements file: requirements-gpu.txt\n")
     (tmp_path / "requirements-cpu.txt").write_text("cpu-engine>=2\n", encoding="utf-8")
     (tmp_path / "requirements-gpu.txt").write_text("gpu-engine>=2\nmissing-engine\n", encoding="utf-8")
     plan = inspect_repository(tmp_path, "3.8.5")["run_plan"]

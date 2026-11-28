@@ -14,8 +14,10 @@ from packaging.utils import canonicalize_name
 from . import macos
 from .github import stage_repository
 from .hardware import UNKNOWN, detect_hardware, find_tool, is_local_drive, run_executable, run_tool
-from .inspection import inspect_repository
-from .run_plan import plan_status, system_tool_blockers
+from .inspection import inspect_repository, repository_directory
+from .manifests import read_manifest
+from .run_plan import first_runnable_option, plan_status, system_tool_findings, tools_for_option
+from .solutions import environment_label, solution_python, windows_path
 from .system_tools import check_ffmpeg
 
 # Isolated mode avoids importing project packages or running Python site startup files.
@@ -72,6 +74,11 @@ print(json.dumps({
     'markers': {
         'implementation_name': sys.implementation.name,
         'implementation_version': implementation_version,
+        'os_name': os.name,
+        'platform_release': platform.release(),
+        'platform_system': platform.system(),
+        'platform_version': platform.version(),
+        'sys_platform': sys.platform,
         'platform_python_implementation': platform.python_implementation(),
         'platform_machine': platform.machine(),
     },
@@ -152,20 +159,109 @@ def available_pythons(project=None):
     return list(choices.values())
 
 
+def solution_home():
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Application Support")
+    return os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+
+
+def managed_pythons(repository, base_choices):
+    """Find environments created by our install commands for this project."""
+    if sys.platform != "win32" or not repository:
+        return []
+    home = solution_home()
+    root = windows_path(home)
+    if root is None:
+        return []
+    root = Path(root) / "RepoHealth" / "Environments"
+    try:
+        resolved_root = root.resolve()
+    except (OSError, RuntimeError):
+        return []
+    choices = {}
+
+    def add(executable):
+        if executable is None:
+            return
+        path = Path(executable)
+        folder = path.parent.parent
+        try:
+            # Skip folder or Scripts junctions that point outside the managed layout.
+            resolved_folder = folder.resolve()
+            if resolved_folder != resolved_root / folder.name or path.parent.resolve() != resolved_folder / "Scripts":
+                return
+        except (OSError, RuntimeError):
+            return
+        candidate = local_python(path)
+        if candidate:
+            config, _ = read_manifest(folder, "pyvenv.cfg")
+            if config is not None:
+                choices.setdefault(candidate, {
+                    "path": str(candidate), "label": "已复用上次准备的项目环境",
+                    "default": False, "project": True,
+                })
+
+    for base in base_choices:
+        add(solution_python(repository, base["path"], home))
+
+    # An older environment may have been created from a manually browsed Python.
+    try:
+        folders = sorted(root.glob(f"{environment_label(repository)}-??????????"))
+    except OSError:
+        folders = ()
+    for folder in folders:
+        if folder / "Scripts" / "python.exe" in choices:
+            continue
+        try:
+            if folder.resolve() != resolved_root / folder.name:
+                continue
+            config, _ = read_manifest(folder, "pyvenv.cfg")
+            values = dict(
+                (key.strip().casefold(), value.strip())
+                for line in (config or b"").decode("utf-8-sig").splitlines()
+                for key, separator, value in (line.partition("="),) if separator
+            )
+        except (OSError, RuntimeError, UnicodeDecodeError):
+            continue
+        base_home = windows_path(values.get("home"))
+        bases = [values.get("executable"), str(base_home / "python.exe") if base_home else None]
+        for base in bases:
+            expected = solution_python(repository, base, home)
+            if expected and Path(expected).parent.parent == folder:
+                add(expected)
+                break
+    return list(choices.values())
+
+
 def read_python(candidate):
     result = run_executable(candidate, "-I", "-S", "-c", PYTHON_PROBE, timeout=8)
     if not result or result[0] != 0:
         return None
     try:
         data = json.loads(result[1])
-        if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[a-z]+\d+)?", data["version"]):
-            return data
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[a-z]+\d+)?", data["version"]):
+            return None
+        if not all(isinstance(data[key], str) and data[key] for key in ("executable", "environment_root")):
+            return None
+        if not isinstance(data["markers"], dict):
+            return None
+        packages = data["packages"]
+        if packages is not None and (
+            not isinstance(packages, list) or not all(
+                isinstance(entry, list) and len(entry) == 2
+                and all(isinstance(value, str) and value for value in entry) for entry in packages
+            )
+        ):
+            # Retain version evidence even when the package inventory is unusable.
+            data["packages"] = None
+        return data
     except (KeyError, ValueError, TypeError):
         pass
     return None
 
 
-def inspect_python(preferred=None):
+def inspect_python(preferred=None, *, repository=None):
+    selection_source = "explicit" if preferred else "unavailable"
     if preferred:
         selected = local_python(preferred)
         data = read_python(selected) if selected else None
@@ -173,10 +269,18 @@ def inspect_python(preferred=None):
             raise ValueError("无法读取选中的 Python。请选择其他环境，或切回自动识别。")
     else:
         candidates = sorted(available_pythons(), key=lambda item: not item["default"])
+        active = os.environ.get("VIRTUAL_ENV")
+        active_binary = Path(active) / "Scripts" / "python.exe" if active else None
+        if sys.platform == "win32" and repository:
+            active_choices = [item for item in candidates if Path(item["path"]) == active_binary]
+            candidates = active_choices + managed_pythons(repository, candidates) + [
+                item for item in candidates if Path(item["path"]) != active_binary
+            ]
         data = None
         for item in candidates:
             data = read_python(Path(item["path"]))
             if data is not None:
+                selection_source = item["label"]
                 break
 
     installed = None
@@ -198,11 +302,11 @@ def inspect_python(preferred=None):
         "executable": data["executable"] if data else UNKNOWN,
         "root": data["environment_root"] if data else UNKNOWN,
         "selection": "selected" if preferred else "automatic",
+        "selection_source": selection_source,
         "packages_checked": installed is not None,
         "isolated": bool(data and data.get("isolated")),
         "platform": "macos" if sys.platform == "darwin" else "windows",
-        "solution_home": str(Path.home() / "Library" / "Application Support") if sys.platform == "darwin"
-        else os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")),
+        "solution_home": solution_home(),
     }
     return environment, distribution_version, data["markers"] if data else {}
 
@@ -210,20 +314,24 @@ def inspect_python(preferred=None):
 def inspect_target(target, *, remote=False, python_executable=None):
     if sys.platform not in {"win32", "darwin"}:
         raise ValueError("The desktop version requires Windows or macOS.")
-    environment, distribution_version, markers = inspect_python(python_executable)
-    python_version = environment["version"]
     if remote:
         with TemporaryDirectory(prefix="repohealth-github-") as directory:
             path = Path(directory)
             github = stage_repository(target, path)
-            results = inspect_repository(path, python_version, distribution_version, markers)
+            environment, distribution_version, markers = inspect_python(python_executable, repository=github["name"])
+            hardware = detect_hardware(Path.home())
+            results = inspect_repository(
+                path, environment["version"], distribution_version, markers, file_status=github.get("file_status"),
+                computer=hardware,
+            )
         results["github"] = github
         results["repository"] = github["name"]
     else:
-        results = inspect_repository(Path(target), python_version, distribution_version, markers)
-    disk_path = Path.home() if remote else Path(target)
-    hardware = detect_hardware(disk_path)
-    hardware["python_version"] = python_version
+        path = repository_directory(target)
+        environment, distribution_version, markers = inspect_python(python_executable, repository=str(path))
+        hardware = detect_hardware(path)
+        results = inspect_repository(path, environment["version"], distribution_version, markers, computer=hardware)
+    hardware["python_version"] = environment["version"]
     results["computer"] = hardware
     results["environment"] = environment
     if sys.platform == "darwin":
@@ -236,17 +344,22 @@ def inspect_target(target, *, remote=False, python_executable=None):
 
 def recheck_ffmpeg(report):
     checks = report["system_tools"]
-    previous = next((check for check in checks if check["command"] == "ffmpeg"), None)
-    if previous is None:
+    if not any(check["command"] == "ffmpeg" for check in checks):
         return report
-    current = {key: previous[key] for key in ("source", "line", "kind", "command")}
-    current.update(check_ffmpeg())
-    checks = [current if check is previous else check for check in checks]
+    current = check_ffmpeg()
+    checks = [dict({key: value for key, value in check.items() if key not in {"version", "search_paths"}}, **current)
+              if check["command"] == "ffmpeg" else check for check in checks]
     options = []
     for option in report["run_plan"]["options"]:
-        if option["kind"] == "default":
+        applicable = tools_for_option(checks, option)
+        if applicable:
             blockers = [finding for finding in option["blockers"] if finding["kind"] != "system_tool"]
-            blockers.extend(system_tool_blockers(checks))
-            option = dict(option, blockers=blockers, status=plan_status(blockers, option["pending"]))
+            pending = [finding for finding in option["pending"] if finding["kind"] != "system_tool"]
+            tool_blockers, tool_pending = system_tool_findings(applicable)
+            blockers.extend(tool_blockers)
+            pending.extend(tool_pending)
+            option = dict(option, blockers=blockers, pending=pending, status=plan_status(blockers, pending))
         options.append(option)
-    return dict(report, system_tools=checks, run_plan=dict(report["run_plan"], options=options))
+    preferred = first_runnable_option(options, report["runtime_modes"]["unassigned_hardware"])
+    plan = dict(report["run_plan"], options=options, first_to_try=preferred)
+    return dict(report, system_tools=checks, run_plan=plan)

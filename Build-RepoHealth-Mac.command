@@ -30,8 +30,13 @@ echo "正在准备 RepoHealth 的打包环境。首次运行需要联网。"
 build_python=".venv-mac-build/bin/python3"
 "$build_python" -m pip install -r requirements-build.txt
 mkdir -p build-mac
+signing_options=()
+if [ -n "${REPOHEALTH_CODESIGN_IDENTITY:-}" ]; then
+    signing_options=(--codesign-identity "$REPOHEALTH_CODESIGN_IDENTITY")
+fi
 "$build_python" -m PyInstaller --noconfirm --onedir --windowed \
     --name RepoHealth --osx-bundle-identifier io.repohealth.desktop \
+    --hidden-import _scproxy "${signing_options[@]}" \
     --specpath build-mac --workpath build-mac/work --distpath dist-mac desktop_entry.py
 
 echo "打包完成。下次可直接打开 dist-mac/RepoHealth.app。"

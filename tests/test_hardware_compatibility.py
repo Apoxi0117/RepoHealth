@@ -34,7 +34,7 @@ def nvidia(monkeypatch, vram, driver="unknown"):
 )
 def test_minimum_vram_applies_to_one_card(tmp_path, monkeypatch, cards, status):
     nvidia(monkeypatch, cards)
-    make_readme(tmp_path, "# GPU mode", "- **Minimum VRAM:** 8 GiB")
+    make_readme(tmp_path, "# GPU mode", "- **Minimum NVIDIA VRAM:** 8 GiB")
     check, = inspect_repository(tmp_path, "3.8.5")["hardware_checks"]
     assert check["status"] == status
     assert check["required"] == ">= 8 GiB"
@@ -45,7 +45,41 @@ def test_vram_units_and_chinese_label(tmp_path, monkeypatch):
     nvidia(monkeypatch, [7900])
     make_readme(tmp_path, "| Minimum VRAM | 8 GB |", "最低显存：8 GiB")
     checks = inspect_repository(tmp_path, "3.8.5")["hardware_checks"]
-    assert [check["status"] for check in checks] == ["satisfied", "unsatisfied"]
+    assert [check["status"] for check in checks] == ["satisfied", "unknown"]
+
+
+def test_general_vram_cannot_fail_based_on_nvidia_absence(tmp_path, monkeypatch):
+    nvidia(monkeypatch, [])
+    make_readme(tmp_path, "# GPU mode", "Minimum VRAM: 8 GiB", "Minimum NVIDIA VRAM: 8 GiB")
+    generic, vendor = inspect_repository(tmp_path, "3.8.5")["hardware_checks"]
+    assert (generic["scope"], generic["status"]) == ("gpu", "unknown")
+    assert (vendor["scope"], vendor["status"]) == ("nvidia", "unsatisfied")
+
+
+def test_incomplete_nvidia_list_cannot_prove_a_vram_mismatch(tmp_path):
+    detected = compatibility.hardware.parse_nvidia(
+        b"<nvidia_smi_log><attached_gpus>2</attached_gpus>"
+        b"<gpu><fb_memory_usage><total>4096 MiB</total></fb_memory_usage></gpu></nvidia_smi_log>"
+    )
+    make_readme(tmp_path, "Minimum NVIDIA VRAM: 8 GiB")
+    result = inspect_repository(
+        tmp_path, "3.8.5", computer={"nvidia": detected, "cuda_toolkit_version": "unknown"},
+    )
+    check, = result["hardware_checks"]
+    assert detected["gpus_complete"] is False
+    assert check["actual"] == 4096 and check["status"] == "unknown"
+
+
+def test_explicit_shared_windows_hardware_requirement_reaches_source_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr(compatibility, "WINDOWS", True)
+    monkeypatch.setattr(compatibility.hardware, "detect_toolkit", lambda: "11.8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.8"\n', encoding="utf-8")
+    make_readme(tmp_path, "## System requirements", "CUDA Toolkit: 12.4+")
+    result = inspect_repository(tmp_path, "3.8.5")
+    option, = result["run_plan"]["options"]
+    assert option["status"] == "blocked"
+    assert [(item["kind"], item["line"]) for item in option["blockers"]] == [("cuda_toolkit", 2)]
+    assert result["runtime_verification"] == "not_run"
 
 
 def test_cuda_driver_and_toolkit_are_independent(tmp_path, monkeypatch):
@@ -99,7 +133,7 @@ def test_two_modes_keep_separate_constraints_and_reuse_probe(tmp_path, monkeypat
     monkeypatch.setattr(compatibility, "WINDOWS", True)
     monkeypatch.setattr(compatibility.hardware, "detect_nvidia", detect)
     make_readme(tmp_path, "# Small mode", "Requires at least 8 GiB of VRAM.",
-                "# Large mode", "Minimum VRAM: 16 GiB",
+                "# Large mode", "Minimum NVIDIA VRAM: 16 GiB",
                 "The NVIDIA driver must support CUDA 12.4 or later.")
     checks = inspect_repository(tmp_path, "3.8.5")["hardware_checks"]
     assert calls == ["NVIDIA"]

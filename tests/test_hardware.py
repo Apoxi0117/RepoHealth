@@ -16,12 +16,38 @@ from repohealth.__main__ import main
         (10, 0, 19045, 1, "Windows 10"),
         (10, 0, 22000, 1, "Windows 11"),
         (10, 0, 26200, 1, "Windows 11"),
+        (10, 0, 9200, 1, "unknown"),
         (10, 0, 26100, 3, "unknown"),
         (6, 3, 9600, 1, "unknown"),
     ],
 )
 def test_windows_release(major, minor, build, product_type, expected):
     assert hardware.windows_release(major, minor, build, product_type) == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows registry")
+def test_windows_version_uses_current_build_not_compatibility_alias(monkeypatch):
+    import winreg
+    from contextlib import nullcontext
+
+    values = {
+        "CurrentMajorVersionNumber": 10, "CurrentMinorVersionNumber": 0,
+        "CurrentBuild": "26200", "CurrentBuildNumber": "9200", "InstallationType": "Client",
+    }
+    monkeypatch.setattr(winreg, "OpenKey", lambda *args: nullcontext(object()))
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda key, name: (values[name], None))
+    assert hardware.detect_windows_version() == {"name": "Windows 11", "build": 26200}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows executable search")
+def test_python_path_search_skips_store_alias_without_hiding_later_install(tmp_path, monkeypatch):
+    alias = tmp_path / "WindowsApps"
+    native = tmp_path / "Python"
+    for directory in (alias, native):
+        directory.mkdir()
+        (directory / "python.exe").touch()
+    monkeypatch.setattr(hardware.os, "get_exec_path", lambda: [str(alias), str(native)])
+    assert hardware.find_tool("python.exe") == native / "python.exe"
 
 
 def test_nvidia_xml_keeps_each_card_and_uses_only_framebuffer():

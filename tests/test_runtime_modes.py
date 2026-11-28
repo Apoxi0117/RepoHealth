@@ -23,7 +23,7 @@ def gpu(monkeypatch, vram):
 def test_gpu_blocker_does_not_block_cpu_mode(tmp_path, monkeypatch):
     gpu(monkeypatch, 4096)
     project(tmp_path, "## CPU mode\nNo GPU is required.\n## GPU mode\n"
-            "### Requirements\nMinimum VRAM: 8 GiB\n## Shared notes\nMinimum VRAM: 16 GiB\n")
+            "### Requirements\nMinimum NVIDIA VRAM: 8 GiB\n## Shared notes\nMinimum VRAM: 16 GiB\n")
     result = inspect_repository(tmp_path, "3.8.5")["runtime_modes"]
     cpu, gpu_mode = result["modes"]
     assert (cpu["name"], cpu["status"], cpu["line"]) == ("CPU mode", "checks_passed", 1)
@@ -69,7 +69,7 @@ def test_mode_headings_in_code_fences_are_ignored(tmp_path):
 
 def test_cli_reports_mode_outcomes_in_both_formats(tmp_path, monkeypatch, capsys):
     gpu(monkeypatch, 4096)
-    project(tmp_path, "## CPU mode\n## GPU mode\nMinimum VRAM: 8 GiB\n")
+    project(tmp_path, "## CPU mode\n## GPU mode\nMinimum NVIDIA VRAM: 8 GiB\n")
     assert main(["inspect", str(tmp_path)]) == 0
     report = capsys.readouterr().out
     assert "CPU mode [checks_passed]" in report

@@ -93,6 +93,15 @@ def test_unknown_python_is_reviewed_before_installing_dependencies():
     assert [item["title"] for item in actions] == ["先确认 Python 版本", "补齐 Python 依赖"]
 
 
+def test_failed_github_manifest_fetch_suggests_recheck():
+    report = example("owner/project", [source_option(pending=[
+        {"kind": "python", "source": "pyproject.toml [project].requires-python"},
+    ])])
+    report["python"]["manifest_status"] = "rate_limited"
+    action, = next_steps(report)
+    assert action["title"] == "重新读取项目的 Python 要求"
+
+
 def test_whisper_solution_has_ffmpeg_and_isolated_packaged_install_commands():
     blockers = [
         {"kind": "dependency", "missing_package": "torch", "source": "pyproject.toml"},

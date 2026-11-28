@@ -19,18 +19,35 @@ def source_reference(kind, source, reason, line=None):
     return result
 
 
-def system_tool_blockers(checks):
-    return [
-        source_reference(check["kind"], check["source"], check["reason"], check.get("line"))
-        for check in checks if check["status"] in {"missing", "unusable"}
-    ]
+def system_tool_findings(checks):
+    blockers, pending = [], []
+    for check in checks:
+        if check["status"] == "satisfied":
+            continue
+        findings = blockers if check["status"] in {"missing", "unusable"} else pending
+        findings.append(source_reference(check["kind"], check["source"], check["reason"], check.get("line")))
+    return blockers, pending
+
+
+def tools_for_option(checks, option):
+    if option["kind"] == "portable":
+        return []
+    key = "default" if option["kind"] == "default" else option.get("line")
+    return [check for check in checks if check.get("scope", "default") in (None, key)]
 
 
 def plan_status(blockers, pending):
     return "blocked" if blockers else "needs_verification" if pending else "checks_passed"
 
 
-def select_manifest(root, declarations, readme, groups):
+def first_runnable_option(options, unassigned):
+    passed = [option for option in options if option["status"] == "checks_passed"]
+    if len(passed) == 1 and not unassigned and passed[0]["kind"] != "default":
+        return {key: passed[0][key] for key in ("name", "source", "line")}
+    return None
+
+
+def select_manifest(root, declarations, readme, groups, file_status=None):
     if not declarations:
         choices = [(kind, path) for (kind, path), group in groups.items() if group["status"] != "missing"]
         if len(choices) == 1:
@@ -52,7 +69,7 @@ def select_manifest(root, declarations, readme, groups):
                 "dependency_source", readme, "Review this installation command manually.", line
             ))
             continue
-        path = included_path(root, Path(readme), declaration["path"])
+        path = included_path(root, Path(readme), declaration["path"], file_status)
         if path is None:
             unresolved.append(source_reference(
                 "dependency_source", readme, "The manifest must be a relative file inside the repository.", line
@@ -174,7 +191,8 @@ def review_shared_installations(root, declarations, selected, readme):
 
 
 def build_run_plan(root, python, dependency_check, runtime_modes, declarations, default_installations,
-                   readme, distribution_version=None, system_tools=(), marker_environment=None):
+                   readme, distribution_version=None, system_tools=(), marker_environment=None,
+                   *, readme_status="read", file_status=None, default_hardware=(), hardware_requirement_lines=()):
     base_groups = {
         ("requirements", ROOT_REQUIREMENTS): dependency_check["requirements"],
         ("pyproject", PROJECT_MANIFEST): dependency_check["pyproject"],
@@ -184,18 +202,23 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
         "name": "Repository default", "kind": "default", "source": python["source"],
         "checks": [dict(
             python, kind="python", required=python["requires_python"], actual=python["current_version"]
-        )],
+        ), *default_hardware],
     }]
     installations_by_line = {mode["line"]: mode["installations"] for mode in declarations}
     unassigned = runtime_modes["unassigned_hardware"]
+    default_hardware_lines = {check["line"] for check in default_hardware}
     options = []
     for mode in modes:
         scoped_installations = installations_by_line.get(mode.get("line"))
         key, origin, issues = select_manifest(
-            root, scoped_installations or default_installations, readme, base_groups
+            root, scoped_installations or default_installations, readme, base_groups, file_status
         )
         blockers, pending = mode_findings(mode["checks"])
         pending.extend(issues)
+        if readme_status not in {"read", "missing"}:
+            pending.append(source_reference(
+                "readme", readme, f"Project documentation could not be read ({readme_status})."
+            ))
         if scoped_installations:
             pending.extend(review_shared_installations(root, default_installations, key, readme))
         dependency_source = None
@@ -203,8 +226,11 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
             _, path = key
             if key not in analyzed:
                 lines, status = read_requirement_file(root, path)
+                if status == "missing" and file_status:
+                    status = file_status.get(path.as_posix(), status)
                 analyzed[key] = check_requirements(
-                    root, lines, status, python["current_version"], path, distribution_version, marker_environment
+                    root, lines, status, python["current_version"], path, distribution_version, marker_environment,
+                    file_status=file_status,
                 )
             group = analyzed[key]
             dependency_source = {"manifest": path.as_posix(), "status": group["status"], **origin}
@@ -213,19 +239,19 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
             pending.extend(dependency_pending)
         elif mode["kind"] == "default":
             blockers.extend(shared_missing_dependencies(base_groups))
-        if mode["kind"] == "default" and unassigned:
+        if mode["kind"] == "default" and any(
+            item["line"] in hardware_requirement_lines and item["line"] not in default_hardware_lines
+            for item in unassigned
+        ):
             pending.append(source_reference(
                 "hardware_scope", readme, "Confirm which README hardware statements apply to this option."
             ))
-        if mode["kind"] == "default":
-            blockers.extend(system_tool_blockers(system_tools))
+        tool_blockers, tool_pending = system_tool_findings(tools_for_option(system_tools, mode))
+        blockers.extend(tool_blockers)
+        pending.extend(tool_pending)
         option = {field: mode[field] for field in ("name", "kind", "source", "line") if field in mode}
         option.update(
             status=plan_status(blockers, pending), dependency_source=dependency_source, blockers=blockers, pending=pending
         )
         options.append(option)
-    passed = [option for option in options if option["status"] == "checks_passed"]
-    first_to_try = None
-    if len(passed) == 1 and not unassigned and passed[0]["kind"] != "default":
-        first_to_try = {key: passed[0][key] for key in ("name", "source", "line")}
-    return {"options": options, "first_to_try": first_to_try}
+    return {"options": options, "first_to_try": first_runnable_option(options, unassigned)}

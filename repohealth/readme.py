@@ -28,6 +28,19 @@ REQUIREMENTS_COMMAND = re.compile(
 PROJECT_COMMAND = re.compile(rf"{PIP_INSTALL}(?:(?:-e|--editable)\s+)?\.", re.IGNORECASE)
 PROJECT_LABEL = re.compile(r"(?:dependencies|依赖)\s*[:：]\s*pyproject\.toml", re.IGNORECASE)
 PIP_INSTALL_PREFIX = re.compile(PIP_INSTALL, re.IGNORECASE)
+REQUIREMENTS_HEADING = re.compile(
+    r"(?:(?:system|hardware|minimum)\s+)?requirements?|prerequisites|系统要求|硬件要求|最低配置|运行要求",
+    re.IGNORECASE,
+)
+REQUIREMENT_WORDS = re.compile(r"\b(?:requires?|required|must|minimum)\b|至少|最低|必须|需要", re.I)
+
+
+def requirements_section(section):
+    return section is None or REQUIREMENTS_HEADING.fullmatch(section) is not None
+
+
+def possible_hardware_requirement(mention):
+    return requirements_section(mention["section"]) or REQUIREMENT_WORDS.search(mention["text"]) is not None
 
 
 def installation_entry(text, line, allow_labels):
@@ -106,7 +119,8 @@ def scan_hardware_notes(text):
             level = len(heading[1])
             section = heading[2].strip()
             while active_modes and active_modes[-1][0] >= level:
-                active_modes.pop()
+                _, finished = active_modes.pop()
+                finished["end_line"] = number
             match = MODE_HEADING.fullmatch(section)
             if match:
                 mode = {

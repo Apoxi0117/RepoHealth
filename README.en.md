@@ -10,11 +10,11 @@ Available for Windows and macOS. The current release focuses on **Python project
 
 ## Download the desktop app
 
-| Your computer | v0.2.0 preview |
+| Your computer | v0.3.0 preview |
 | --- | --- |
-| Windows 64-bit (x64) | [Download EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-Windows-x64.exe) |
-| Mac with Apple silicon (M series) | [Download ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Apple-Silicon.zip) |
-| Mac with an Intel processor | [Download ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.2.0/RepoHealth-macOS-Intel.zip) |
+| Windows 64-bit (x64) | [Download EXE](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-Windows-x64.exe) |
+| Mac with Apple silicon (M series) | [Download ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-macOS-Apple-Silicon.zip) |
+| Mac with an Intel processor | [Download ZIP](https://github.com/Apoxi0117/RepoHealth/releases/download/v0.3.0/RepoHealth-macOS-Intel.zip) |
 
 On Windows, open the EXE. On Mac, check your chip in About This Mac, extract the ZIP, and open `RepoHealth.app`. macOS may block its first launch because the preview has not been notarized by Apple.
 

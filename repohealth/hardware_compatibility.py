@@ -58,20 +58,24 @@ def parse_requirement(text):
     return None
 
 
-def compare_vram(cards, minimum):
+def compare_vram(cards, minimum, *, nvidia_only, complete=True):
     probe = {"actual": UNKNOWN, "actual_unit": "MiB"}
     if cards == UNKNOWN:
         return dict(probe, status=UNKNOWN, reason="NVIDIA GPU data could not be verified.")
     if not cards:
-        return dict(probe, status="unsatisfied", reason="NVIDIA probe reported no devices.")
+        if nvidia_only:
+            return dict(probe, status="unsatisfied", reason="NVIDIA probe reported no devices.")
+        return dict(probe, status=UNKNOWN, reason="Dedicated VRAM on non-NVIDIA adapters could not be verified.")
     values = [card["vram_total_mib"] for card in cards if isinstance(card["vram_total_mib"], int)]
     largest = max(values, default=None)
     if largest is not None:
         probe["actual"] = largest
         if largest * MIB >= minimum:
             return dict(probe, status="satisfied")
-    if len(values) < len(cards):
+    if not complete or len(values) < len(cards):
         return dict(probe, status=UNKNOWN, reason="At least one NVIDIA card has unverified VRAM.")
+    if not nvidia_only:
+        return dict(probe, status=UNKNOWN, reason="Dedicated VRAM on non-NVIDIA adapters could not be verified.")
     return dict(probe, status="unsatisfied", reason="Each detected NVIDIA card is below the minimum.")
 
 
@@ -87,7 +91,7 @@ def compare_cuda(actual, required, minimum, label):
     return {"actual": actual, "status": "satisfied" if satisfies else "unsatisfied"}
 
 
-def check_hardware(evidence):
+def check_hardware(evidence, computer=None):
     checks = []
     for mention in evidence["mentions"]:
         requirement = parse_requirement(mention["text"])
@@ -95,14 +99,22 @@ def check_hardware(evidence):
             checks.append((mention, requirement))
     kinds = {requirement[0] for _, requirement in checks}
     nvidia = {"gpus": UNKNOWN, "driver_cuda_version": UNKNOWN}
-    if WINDOWS and kinds.intersection(("nvidia_vram", "driver_cuda")):
+    if computer is not None:
+        nvidia = computer["nvidia"]
+        toolkit = computer["cuda_toolkit_version"]
+    else:
+        toolkit = hardware.detect_toolkit() if WINDOWS and "cuda_toolkit" in kinds else UNKNOWN
+    if computer is None and WINDOWS and kinds.intersection(("nvidia_vram", "driver_cuda")):
         nvidia = hardware.detect_nvidia()
-    toolkit = hardware.detect_toolkit() if WINDOWS and "cuda_toolkit" in kinds else UNKNOWN
 
     results = []
     for mention, (kind, required, threshold) in checks:
         if kind == "nvidia_vram":
-            outcome = compare_vram(nvidia["gpus"], threshold)
+            nvidia_only = re.search(r"\bNVIDIA\b", mention["text"], re.IGNORECASE) is not None
+            outcome = compare_vram(
+                nvidia["gpus"], threshold, nvidia_only=nvidia_only, complete=nvidia.get("gpus_complete", True),
+            )
+            outcome["scope"] = "nvidia" if nvidia_only else "gpu"
         elif kind == "driver_cuda":
             outcome = compare_cuda(nvidia["driver_cuda_version"], threshold, True, "Driver CUDA version")
         else:

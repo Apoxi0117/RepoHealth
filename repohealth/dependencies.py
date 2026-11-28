@@ -19,7 +19,7 @@ def source_entry(path, line):
     return {"source": path.as_posix(), "line": line}
 
 
-def included_path(root, parent, value):
+def included_path(root, parent, value, file_status=None):
     if len(value) >= 2 and value[0] in "'\"" and value[-1] == value[0]:
         value = value[1:-1]
     path = Path(value)
@@ -29,18 +29,25 @@ def included_path(root, parent, value):
         return None
     try:
         relative = Path(os.path.abspath(root / parent.parent / path)).relative_to(root)
+    except (OSError, ValueError):
+        return None
+    try:
         directory = root
         for part in relative.parts[:-1]:
             directory = directory / part
             info = directory.lstat()
             if not stat.S_ISDIR(info.st_mode) or is_reparse_point(info):
                 return None
+    except FileNotFoundError:
+        if file_status and file_status.get(relative.as_posix()) not in (None, "read"):
+            return relative
+        return None
     except (OSError, ValueError):
         return None
     return relative
 
 
-def collect_requirements(root, root_lines, root_file):
+def collect_requirements(root, root_lines, root_file, file_status=None):
     """Read repository-relative includes once per mode and record unread edges."""
     entries, constraints, issues = [], [], []
     pending = [(root_file, False, {}, frozenset())]
@@ -54,6 +61,8 @@ def collect_requirements(root, root_lines, root_file):
         if key in visited:
             continue
         lines, status = (root_lines, "read") if not origin else read_requirement_file(root, path)
+        if status == "missing" and file_status:
+            status = file_status.get(path.as_posix(), status)
         if status != "read":
             issues.append(dict(origin, reason=f"Included manifest {path.as_posix()} is {status}."))
             continue
@@ -67,7 +76,7 @@ def collect_requirements(root, root_lines, root_file):
                 continue
             option, value = option_value(text)
             if option in ("-r", "--requirement", "-c", "--constraint"):
-                included = included_path(root, path, value)
+                included = included_path(root, path, value, file_status)
                 if included is None:
                     issues.append(dict(
                         source, reason="Include must reference a relative file inside the repository."
@@ -86,6 +95,9 @@ def parse_requirement(entry, environment):
     except InvalidRequirement:
         return None, dict(entry, status=UNKNOWN, reason="Unsupported or invalid dependency declaration.")
     if requirement.marker:
+        if environment["python_full_version"] == UNKNOWN:
+            return None, dict(entry, name=requirement.name, status=UNKNOWN,
+                              reason="The selected Python environment could not be determined.")
         try:
             applies = requirement.marker.evaluate(environment)
         except (UndefinedComparison, UndefinedEnvironmentName, KeyError, InvalidVersion):
@@ -154,10 +166,10 @@ def check_entries(entries, constraint_entries, issues, python_version, distribut
 
 
 def check_requirements(root, lines, status, python_version, filename=Path("requirements.txt"),
-                       distribution_version=None, marker_environment=None):
+                       distribution_version=None, marker_environment=None, *, file_status=None):
     if status != "read":
         return {"status": status, "checks": [], "issues": []}
-    entries, constraints, issues = collect_requirements(root, lines, filename)
+    entries, constraints, issues = collect_requirements(root, lines, filename, file_status)
     return check_entries(
         entries, constraints, issues, python_version, distribution_version or metadata.version, marker_environment
     )
@@ -174,7 +186,7 @@ def check_project_dependencies(project, project_error, python_version, distribut
         if isinstance(dynamic, list) and "dependencies" in dynamic:
             reason = "Project dependencies are dynamic."
         elif "dependencies" not in project:
-            return {"status": "missing", "checks": [], "issues": []}
+            return {"status": "checked", "checks": [], "issues": []}
         elif not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
             reason = "Project dependencies must be an array of strings."
         else:
@@ -185,6 +197,6 @@ def check_project_dependencies(project, project_error, python_version, distribut
             return check_entries(
                 declarations, [], [], python_version, distribution_version or metadata.version, marker_environment
             )
-    elif project_error == "pyproject.toml is missing.":
+    elif project_error in {"pyproject.toml is missing.", "[project] is not declared in pyproject.toml."}:
         status = "missing"
     return {"status": status, "checks": [], "issues": [{"source": source, "reason": reason}]}

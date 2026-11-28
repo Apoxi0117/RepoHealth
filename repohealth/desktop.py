@@ -9,12 +9,14 @@ import tkinter as tk
 import webbrowser
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, ttk
 
+from .github import GitHubError
 from .hardware import UNKNOWN, detect_hardware
 from .next_steps import github_evidence_url, next_steps, option_name, preferred_option
 from .recheck import compare_reports, option_key
-from .session import available_pythons, inspect_python, inspect_target, local_python, recheck_ffmpeg
+from .run_plan import tools_for_option
+from .session import available_pythons, inspect_python, inspect_target, local_python, managed_pythons, recheck_ffmpeg
 
 BG = "#F2F5F2"
 PAPER = "#FFFFFF"
@@ -128,6 +130,8 @@ def finding_text(finding, report, *, blocked=False):
         "Verify that this release launches on your computer.": "需要验证这个版本能否在本机启动。",
         "Required command ffmpeg was not found on the current PATH.": "项目需要 FFmpeg，目前找不到可用的 ffmpeg 命令。",
         "Found ffmpeg, but the version command did not complete successfully.": "找到了 FFmpeg，但版本检查未通过。",
+        "FFmpeg was found, but its version could not be verified.": "找到了 FFmpeg，暂时无法确认版本。",
+        "Dedicated VRAM on non-NVIDIA adapters could not be verified.": "暂时无法核对其他显卡的独立显存。",
         "NVIDIA GPU data could not be verified.": "暂时无法确认 NVIDIA 显卡信息。",
         "CUDA Toolkit version could not be verified.": "暂时无法确认本机 CUDA Toolkit 版本。",
         "Confirm which README hardware statements apply to this option.": "安装说明中的部分硬件要求还需要人工核对。",
@@ -174,6 +178,24 @@ def short_blocker_name(item):
     }.get(item["kind"], "项目要求")
 
 
+def github_diagnostic_text(diagnostic):
+    stage = {"repository discovery": "读取仓库版本", "file retrieval": "下载项目说明或依赖清单"}
+    guidance = {
+        "dns_error": "无法解析域名。请确认当前网络能打开该域名。",
+        "timeout": "连接超时。可换一个网络，或检查代理后重试。",
+        "proxy_error": "HTTPS 代理连接或认证失败。请检查系统的代理设置。",
+        "tls_certificate": "TLS 证书验证失败。请检查系统时间和网络所用的受信任证书。",
+        "tls_error": "TLS 连接未能建立。请检查网络或代理后重试。",
+        "tls_configuration": "应用无法初始化证书验证。可以改用本地文件夹。",
+        "rate_limited": "GitHub 暂时限制了请求。稍后再试。",
+        "access_denied": "GitHub 拒绝访问。请确认仓库和文件可公开访问。",
+        "repository_unavailable": "GitHub 无法读取这个仓库。请确认链接和公开状态。",
+        "invalid_response": "GitHub 的响应无法识别。可在浏览器打开仓库确认链接。",
+    }
+    location = f"{diagnostic['host']} · {stage[diagnostic['stage']]} · {diagnostic['error_type']}"
+    return location, guidance.get(diagnostic["category"], "GitHub 连接未完成。请检查网络后重试。")
+
+
 class Desktop:
     def __init__(self, root, dpi=96):
         self.root = root
@@ -190,6 +212,7 @@ class Desktop:
         self.last_comparison = None
         self.last_target = ""
         self.selected_option = None
+        self.checking_project = False
         self.target = tk.StringVar()
         self.status = tk.StringVar(value="")
         self.python_selection = tk.StringVar(value="Python 环境  自动识别")
@@ -206,9 +229,15 @@ class Desktop:
             insertbackground=ACCENT,
         )
         self.entry.pack(side="left", fill="x", expand=True, ipady=self.px(6))
-        self.entry.bind("<Return>", lambda _: self.start_inspection())
+        self.entry.bind("<Return>", self.check_on_return)
         self.button(controls, "选文件夹", self.browse).pack(side="left", padx=(8, 0))
-        self.button(controls, "检查", self.start_inspection, primary=True).pack(side="left", padx=(8, 0))
+        if MAC:
+            self.check_button = ttk.Button(controls, text="检查", default="active", width=10, command=self.start_inspection)
+            self.target.trace_add("write", self.refresh_check_button)
+            self.refresh_check_button()
+        else:
+            self.check_button = self.button(controls, "检查", self.start_inspection, primary=True)
+        self.check_button.pack(side="left", padx=(8, 0))
         tips = tk.Frame(header, bg=PAPER)
         tips.pack(fill="x", pady=(8, 0))
         self.button(tips, "查看本机配置", self.show_computer).pack(side="right")
@@ -295,15 +324,29 @@ class Desktop:
             card, "检查只读取说明和依赖，不安装项目。电脑配置留在本机。", bg=PAPER, color=MUTED, wrap=True
         ).pack(anchor="w", pady=(5, 0))
 
-    def browse(self):
+    def browse(self, *, check=False):
+        if str(self.entry.cget("state")) == "disabled":
+            return
         directory = filedialog.askdirectory(parent=self.root, title="选择项目文件夹")
         if directory:
             self.target.set(directory)
+            if check:
+                self.start_inspection()
 
     def choose_python(self):
+        if str(self.entry.cget("state")) == "disabled":
+            return
         target = self.target.get().strip().strip('"')
         project = Path(target) if target and "://" not in target else None
-        self.work("正在查找已安装的 Python…", "environments", lambda: available_pythons(project))
+        repository = self.last_report["repository"] if self.last_report and target == self.last_target else None
+
+        def choices():
+            installed = available_pythons(project)
+            managed = managed_pythons(repository, installed)
+            paths = {item["path"].casefold() for item in managed}
+            return managed + [item for item in installed if item["path"].casefold() not in paths]
+
+        self.work("正在查找已安装的 Python…", "environments", choices)
 
     def show_environment_options(self, choices):
         dialog = tk.Toplevel(self.root)
@@ -370,7 +413,7 @@ class Desktop:
         self.python_selection.set(f"Python 环境  {environment}")
         self.status.set("已选择环境。点击「检查」或「重新检查」应用。")
 
-    def start_inspection(self, *, recheck=False):
+    def start_inspection(self, *, recheck=False, python_override=None):
         if str(self.entry.cget("state")) == "disabled":
             return
         target = self.last_target if recheck else self.target.get().strip().strip('"')
@@ -381,11 +424,25 @@ class Desktop:
         if recheck:
             self.target.set(target)
         remote = bool("://" in target or re.fullmatch(r"[\w.-]+/[\w.-]+(?:\.git)?", target))
-        python = self.python_executable
+        python = python_override or self.python_executable
         self.work(
             "正在重新检查…" if recheck else "正在检查项目…", "report",
             lambda: (target, inspect_target(target, remote=remote, python_executable=python)),
         )
+
+    def check_on_return(self, _event):
+        self.start_inspection()
+        return "break"
+
+    def refresh_check_button(self, *_):
+        if MAC:
+            ready = bool(self.target.get().strip().strip('"'))
+            enabled = ready and str(self.entry.cget("state")) != "disabled"
+            self.check_button.configure(
+                text="检查中…" if self.checking_project else "检查",
+                state="normal" if enabled else "disabled",
+                default="active" if enabled else "normal",
+            )
 
     def verify_ffmpeg(self):
         if self.last_report and str(self.entry.cget("state")) != "disabled":
@@ -409,13 +466,17 @@ class Desktop:
 
     def work(self, caption, purpose, action):
         self.status.set(caption)
+        self.checking_project = purpose == "report"
         self.entry.configure(state="disabled")
         for button in self.buttons:
             button.configure(state="disabled")
+        self.refresh_check_button()
 
         def worker():
             try:
                 self.events.put((purpose, action()))
+            except GitHubError as error:
+                self.events.put(("github_error", error.diagnostic) if error.diagnostic else ("error", str(error)))
             except (ValueError, OSError) as error:
                 self.events.put(("error", str(error)))
             except Exception:
@@ -430,10 +491,16 @@ class Desktop:
             self.root.after(70, self.poll)
             return
         self.entry.configure(state="normal")
+        self.checking_project = False
         for button in self.buttons:
             button.configure(state="normal")
+        self.refresh_check_button()
         self.status.set("")
-        if purpose == "error":
+        if purpose == "github_error":
+            self.status.set("GitHub 检查未完成。")
+            self.clear()
+            self.render_github_diagnostics([value], partial=False)
+        elif purpose == "error":
             self.status.set(f"检查未完成 · {value}")
             if self.last_report is None:
                 self.clear()
@@ -482,9 +549,17 @@ class Desktop:
         version = f"Python {python}" if python != UNKNOWN else "未找到本机 Python"
         self.label(lead, f"本次检查环境  {version}", bg="#E4F0E8", color=ACCENT, bold=True).pack(anchor="w", pady=(9, 0))
         if environment["executable"] != UNKNOWN:
+            selection = "手动选择" if environment["selection"] == "selected" else "自动识别"
+            source = environment.get("selection_source")
+            if source and source != "explicit":
+                selection = f"{selection} · {source}"
+            self.label(lead, selection, size=10, bg="#E4F0E8", color=MUTED).pack(anchor="w")
             self.label(
-                lead, environment["executable"], size=9, bg="#E4F0E8", color=MUTED, wrap=True,
+                lead, environment["executable"], size=10, bg="#E4F0E8", color=MUTED, wrap=True,
             ).pack(anchor="w")
+
+        if github and github.get("diagnostics"):
+            self.render_github_diagnostics(github["diagnostics"], partial=True)
 
         self.label(self.content, "检查结果", size=14, bold=True, bg=BG).pack(
             anchor="w", pady=(self.px(2), self.px(6)),
@@ -507,6 +582,26 @@ class Desktop:
                 lambda parent: self.render_comparison(parent, self.last_comparison),
             )
         self.render_hardware(report["computer"])
+
+    def render_github_diagnostics(self, diagnostics, *, partial):
+        frame = self.card()
+        title = "GitHub 文件读取不完整" if partial else "GitHub 检查未完成"
+        self.label(frame, title, size=14, bold=True, bg=PAPER).pack(anchor="w")
+        lines = []
+        for diagnostic in diagnostics:
+            location, guidance = github_diagnostic_text(diagnostic)
+            lines.append(f"{location}\n{guidance}")
+            self.label(frame, location, bg=PAPER, wrap=True).pack(anchor="w", pady=(5, 0))
+            self.label(frame, guidance, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w")
+        controls = tk.Frame(frame, bg=PAPER)
+        controls.pack(fill="x", pady=(6, 0))
+        self.button(controls, "改用本地文件夹", lambda: self.browse(check=True), track=False).pack(side="left")
+        self.button(controls, "复制诊断", lambda: self.copy_diagnostic("\n\n".join(lines)), track=False).pack(side="left")
+
+    def copy_diagnostic(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.status.set("已复制联网诊断。")
 
     def render_next_steps(self, actions):
         frame = self.card()
@@ -567,8 +662,12 @@ class Desktop:
         if not path:
             self.status.set(f"还没找到新环境。先在 {SHELL} 执行安装命令，再点这里。")
             return
-        self.set_python({"path": str(path), "label": "刚创建的项目环境"})
-        self.start_inspection(recheck=True)
+        if sys.platform == "win32":
+            self.set_python(None)
+            self.start_inspection(recheck=True, python_override=path)
+        else:
+            self.set_python({"path": str(path), "label": "刚创建的项目环境"})
+            self.start_inspection(recheck=True)
 
     def render_comparison(self, frame, comparison):
         status = comparison["status"]
@@ -648,9 +747,8 @@ class Desktop:
                 detail_button.configure(text="收起详情")
 
         portable = option.get("portable")
-        ffmpeg = next((check for check in report["system_tools"] if check["command"] == "ffmpeg"), None)
-        if option["kind"] != "default":
-            ffmpeg = None
+        ffmpeg = next((check for check in tools_for_option(report["system_tools"], option)
+                       if check["command"] == "ffmpeg"), None)
         if ffmpeg:
             row = tk.Frame(frame, bg=PAPER)
             row.pack(fill="x", pady=(6, 0))
@@ -660,10 +758,19 @@ class Desktop:
             self.label(
                 row, message, bg=PAPER, color=ACCENT if available else INK, wrap=True,
             ).pack(side="left", fill="x", expand=True)
+            if ffmpeg.get("search_paths"):
+                self.expand_section(
+                    frame, "查看 FFmpeg 搜索位置",
+                    lambda parent: self.label(
+                        parent, "\n".join(ffmpeg["search_paths"]), bg=PAPER, color=MUTED, wrap=True,
+                    ).pack(anchor="w"),
+                )
         blockers = finding_groups([
             item for item in option["blockers"] if not (ffmpeg and item["kind"] == "system_tool")
         ], report, blocked=True)
-        pending = finding_groups(relevant_pending(option), report)
+        pending = finding_groups([
+            item for item in relevant_pending(option) if not (ffmpeg and item["kind"] == "system_tool")
+        ], report)
         summaries = []
         if portable:
             if portable["adapters"]:
@@ -690,6 +797,8 @@ class Desktop:
             summaries.extend(group["text"] for group in blockers[1:2])
         for text in summaries:
             self.label(frame, text, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(5, 0))
+        if any(item["kind"] == "dependency" for item in option["blockers"] + option["pending"]):
+            self.button(frame, "切换 Python 环境", self.choose_python, track=False).pack(anchor="w", pady=(5, 0))
         if ffmpeg and ffmpeg["status"] != "satisfied":
             summaries.append(message)
 

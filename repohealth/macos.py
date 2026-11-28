@@ -13,11 +13,13 @@ TOOL_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/opt/local
 APPLE_PYTHON_STUB = Path("/usr/bin/python3")
 
 
-def find_command(name):
+def command_directories():
     directories = [Path(value) for value in os.get_exec_path() if value]
-    for directory in dict.fromkeys([*directories, *TOOL_DIRS]):
-        if not directory.is_absolute():
-            continue
+    return [directory for directory in dict.fromkeys([*directories, *TOOL_DIRS]) if directory.is_absolute()]
+
+
+def find_command(name):
+    for directory in command_directories():
         executable = directory / name
         if executable != APPLE_PYTHON_STUB and executable.is_file() and os.access(executable, os.X_OK):
             return executable
@@ -28,7 +30,12 @@ def python_locations():
     """Include installations visible to Finder even if a shell PATH is absent."""
     on_path = find_command("python3")
     if on_path:
-        yield on_path, "系统路径中的 Python"
+        try:
+            path = on_path.resolve()
+        except (OSError, RuntimeError):
+            path = on_path
+        apple_tools = "CommandLineTools" in path.parts or any(part.endswith("Xcode.app") for part in path.parts)
+        yield on_path, "Apple 命令行工具自带的 Python" if apple_tools else "系统路径中的 Python"
     versions = Path("/Library/Frameworks/Python.framework/Versions")
     choices = sorted(
         (folder for folder in versions.glob("*") if re.fullmatch(r"\d+\.\d+", folder.name)),
@@ -38,7 +45,7 @@ def python_locations():
         yield folder / "bin" / "python3", f"Python {folder.name}"
     for directory in TOOL_DIRS:
         yield directory / "python3", "已安装的 Python"
-    yield Path("/Library/Developer/CommandLineTools/usr/bin/python3"), "Command Line Tools Python"
+    yield Path("/Library/Developer/CommandLineTools/usr/bin/python3"), "Apple 命令行工具自带的 Python"
 
 
 def command_output(executable, *args, timeout=5):
