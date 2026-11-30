@@ -165,6 +165,22 @@ def check_entries(entries, constraint_entries, issues, python_version, distribut
     return {"status": status, "checks": checks, "issues": issues}
 
 
+def install_requirements(group):
+    """Serialize the checked set for the selected interpreter, including active constraints."""
+    if group["status"] != "checked":
+        return []
+    packages = defaultdict(set)
+    for check in group["checks"]:
+        if check["status"] == "not_applicable":
+            continue
+        for entry in (check, *check.get("constraints", ())):
+            requirement = Requirement(entry["declaration"])
+            if requirement.url or requirement.extras or any(spec.operator == "===" for spec in requirement.specifier):
+                return []
+            packages[canonicalize_name(requirement.name)].update(str(spec) for spec in requirement.specifier)
+    return [name + ",".join(sorted(specs)) for name, specs in packages.items()]
+
+
 def check_requirements(root, lines, status, python_version, filename=Path("requirements.txt"),
                        distribution_version=None, marker_environment=None, *, file_status=None):
     if status != "read":

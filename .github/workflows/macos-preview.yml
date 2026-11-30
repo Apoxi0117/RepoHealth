@@ -1,0 +1,72 @@
+name: Build macOS preview
+
+on:
+  push:
+    branches: ["codex/macos-preview-20261130"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            asset: RepoHealth-macOS-Apple-Silicon
+          - runner: macos-15-intel
+            arch: x86_64
+            asset: RepoHealth-macOS-Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      REPOHEALTH_MAC_ARCH: ${{ matrix.arch }}
+      REPOHEALTH_ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Verify macOS support and shared checks
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q tests/test_macos.py tests/test_system_tools.py tests/test_next_steps.py tests/test_github.py tests/test_inspect.py tests/test_installer.py tests/test_project_types.py tests/test_python_scripts.py
+          python -m repohealth --format json > hardware.json
+          python -c 'import json, os; from pathlib import Path; report = json.loads(Path("hardware.json").read_text()); assert report["os"]["architecture"] == os.environ["REPOHEALTH_MAC_ARCH"]; assert isinstance(report["cpu"]["logical_cores"], int); assert isinstance(report["ram"]["total_bytes"], int); assert isinstance(report["disk"]["free_bytes"], int)'
+      - name: Build and verify the packaged app
+        shell: bash
+        run: |
+          REPOHEALTH_PYTHON="$(command -v python)" bash Build-RepoHealth-Mac.command --no-open
+          test "$(lipo -archs dist-mac/RepoHealth.app/Contents/MacOS/RepoHealth)" = "$REPOHEALTH_MAC_ARCH"
+          mkdir -p preview build-mac/download-check
+          ditto -c -k --sequesterRsrc --keepParent dist-mac/RepoHealth.app "preview/$REPOHEALTH_ASSET.zip"
+          ditto -x -k "preview/$REPOHEALTH_ASSET.zip" build-mac/download-check
+          app="$PWD/build-mac/download-check/RepoHealth.app"
+          executable="$app/Contents/MacOS/RepoHealth"
+          "$executable" --check-github https://github.com/openai/whisper > build-mac/network-check.json || {
+            cat build-mac/network-check.json
+            exit 1
+          }
+          python -c 'import json, sys; assert json.load(sys.stdin)["file_status"]["pyproject.toml"] == "read"' < build-mac/network-check.json
+          open -n "$app"
+          pid=""
+          for attempt in {1..15}; do
+            pid="$(ps -ax -o pid=,command= | awk -v exe="$executable" '{pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($0 == exe || index($0, exe " ") == 1) {print pid; exit}}')"
+            if [ -n "$pid" ]; then break; fi
+            sleep 1
+          done
+          test -n "$pid"
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 4
+          kill -0 "$pid"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.asset }}
+          path: preview/${{ matrix.asset }}.zip
+          if-no-files-found: error
+          retention-days: 14

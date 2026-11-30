@@ -9,10 +9,11 @@ import tkinter as tk
 import webbrowser
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from .github import GitHubError
 from .hardware import UNKNOWN, detect_hardware
+from .installer import SourceBuildRequired, install_dependencies
 from .next_steps import github_evidence_url, next_steps, option_name, preferred_option
 from .recheck import compare_reports, option_key
 from .run_plan import tools_for_option
@@ -77,9 +78,25 @@ def size_window(window, scale, preferred, minimum):
 def project_summary(option):
     if option is None:
         return "运行条件还需确认", "项目文档中没有可显示的运行方案。"
+    if option.get("kind") == "python_script":
+        if option["script_entry"]:
+            return "已识别 Python 脚本入口", f"启动脚本为 {option['name']}。"
+        return "已识别 Python 脚本", "检查范围为仓库根目录和安装说明中列出的脚本。"
+    if option["kind"] in {"unidentified", "unsupported"}:
+        return ("没有识别到运行入口" if option["kind"] == "unidentified" else f"已识别 {option['name']} 项目",
+                option["pending"][0]["reason"])
+    if option["kind"] in {"docker", "node"}:
+        name = option["name"]
+        if option["blockers"]:
+            return f"{name} 环境有阻碍", option["blockers"][0]["reason"]
+        if option["pending"]:
+            return f"{name} 部分条件未能判断", option["pending"][0]["reason"]
+        return f"{name} 本机工具检查通过", "下方显示已验证的工具和检测范围。"
     if option["status"] == "blocked":
         return "当前方案有运行阻碍", "先看检查结果，再按解决方法处理。"
     if option["status"] == "checks_passed":
+        if (option.get("dependency_source") or {}).get("verified"):
+            return "当前环境已通过依赖检查", "项目实际启动尚未验证。"
         return "当前方案通过检查", "已纳入的检查通过，可以按项目说明验证启动。"
     return "当前方案还需核对", "展开当前方案可查看待核对事项和原始说明。"
 
@@ -93,6 +110,10 @@ def option_order(option):
 
 
 def option_status(option):
+    if option.get("kind") == "python_script":
+        return ("入口已识别" if option["script_entry"] else "入口未确认", *STATES["needs_verification"][1:])
+    if option.get("kind") in {"unidentified", "unsupported"}:
+        return ("缺少运行入口" if option["kind"] == "unidentified" else "暂不支持", *STATES["needs_verification"][1:])
     match = option.get("portable", {}).get("adapter_match")
     return PORTABLE_STATES.get(match, STATES[option["status"]])
 
@@ -114,8 +135,13 @@ def finding_text(finding, report, *, blocked=False):
     if kind == "python" and blocked:
         python = report["python"]
         return f"当前 Python 是 {python['current_version']}，项目要求 {python['requires_python']}。"
-    if kind == "python" and report["python"]["current_version"] == UNKNOWN:
-        return "未找到可检查的本机 Python。"
+    if kind == "python":
+        if report["python"]["current_version"] == UNKNOWN:
+            return "未找到可检查的本机 Python。"
+        if report["python"].get("declaration_status") == "conflicting":
+            return reason
+        if report["python"].get("manifest_status") in {"missing", "not_declared", "read"}:
+            return "已识别 Python 项目，但没有读到可用于比较的版本要求。"
     missing_package = re.fullmatch(r"(.+) is missing from the current Python environment\.", reason)
     if kind == "dependency" and missing_package:
         return f"当前 Python 环境缺少 {missing_package[1]}。"
@@ -174,6 +200,7 @@ def relevant_pending(option):
 def short_blocker_name(item):
     return item.get("package") or item.get("missing_package") or {
         "python": "Python 版本", "system_tool": "FFmpeg",
+        "node": "Node.js", "docker": "Docker", "docker_compose": "Docker Compose", "docker_engine": "Docker 引擎",
         "nvidia_vram": "独立显存", "driver_cuda": "驱动 CUDA", "cuda_toolkit": "CUDA Toolkit",
     }.get(item["kind"], "项目要求")
 
@@ -213,6 +240,9 @@ class Desktop:
         self.last_target = ""
         self.selected_option = None
         self.checking_project = False
+        self.install_progress = None
+        self.install_rechecking = False
+        self.install_context = None
         self.target = tk.StringVar()
         self.status = tk.StringVar(value="")
         self.python_selection = tk.StringVar(value="Python 环境  自动识别")
@@ -477,10 +507,15 @@ class Desktop:
                 self.events.put((purpose, action()))
             except GitHubError as error:
                 self.events.put(("github_error", error.diagnostic) if error.diagnostic else ("error", str(error)))
+            except SourceBuildRequired as error:
+                self.events.put(("install_source", error))
             except (ValueError, OSError) as error:
-                self.events.put(("error", str(error)))
+                self.events.put(("install_error" if purpose == "install" else "error", str(error)))
             except Exception:
-                self.events.put(("error", "检查没有完成，请重新打开程序后再试。"))
+                if purpose == "install":
+                    self.events.put(("install_error", "依赖安装未完成，请重试。"))
+                else:
+                    self.events.put(("error", "检查没有完成，请重新打开程序后再试。"))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -490,23 +525,58 @@ class Desktop:
         except queue.Empty:
             self.root.after(70, self.poll)
             return
+        if purpose == "install_progress":
+            self.update_install_progress(*value)
+            self.root.after(0, self.poll)
+            return
         self.entry.configure(state="normal")
         self.checking_project = False
         for button in self.buttons:
             button.configure(state="normal")
         self.refresh_check_button()
         self.status.set("")
+        rechecking_install = self.install_rechecking
+        if rechecking_install:
+            caption = None if purpose == "report" else "依赖已安装，复查未完成"
+            self.finish_install_progress(caption)
         if purpose == "github_error":
-            self.status.set("GitHub 检查未完成。")
+            self.status.set("依赖已安装，GitHub 复查未完成。" if rechecking_install else "GitHub 检查未完成。")
             self.clear()
             self.render_github_diagnostics([value], partial=False)
         elif purpose == "error":
-            self.status.set(f"检查未完成 · {value}")
+            self.status.set(f"{'依赖已安装，复查未完成' if rechecking_install else '检查未完成'} · {value}")
             if self.last_report is None:
                 self.clear()
                 frame = self.card()
                 self.label(frame, "暂时无法完成检查", bg=PAPER, bold=True, size=15).pack(anchor="w")
                 self.label(frame, value, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(6, 0))
+        elif purpose == "install_error":
+            self.install_context = None
+            self.finish_install_progress("依赖安装未完成")
+            self.status.set("依赖安装未完成。")
+            messagebox.showerror("依赖安装未完成", value, parent=self.root)
+        elif purpose == "install_source":
+            plan, area, allowed = self.install_context
+            self.finish_install_progress(f"{value.name} 需要源码构建")
+            if messagebox.askyesno(
+                "从源码安装依赖",
+                f"pip 找不到 {value.name} 的适用预编译包。PyPI 有可尝试的源码版本（如 {value.version}）。\n\n"
+                f"继续会下载并执行 {value.name} 的构建代码，安装结果保存在项目的虚拟环境。"
+                "\n\n允许构建并继续安装吗？",
+                parent=self.root, default="no",
+            ):
+                self.start_dependency_install(plan, area, (*allowed, value.name))
+            else:
+                self.install_context = None
+                self.status.set("已取消本次依赖安装。")
+        elif purpose == "install":
+            self.install_context = None
+            if self.python_executable:
+                self.set_python({"path": str(value), "label": "已准备的项目环境"})
+            self.install_rechecking = True
+            self.update_install_progress("第 4 步 / 共 4 步 · 依赖已安装，正在重新检查", None)
+            self.start_inspection(recheck=True, python_override=value)
+            self.status.set("依赖已安装，正在重新检查…")
         elif purpose == "report":
             target, report = value
             self.last_comparison = compare_reports(self.last_report, report)
@@ -515,6 +585,8 @@ class Desktop:
             self.last_target = target
             self.last_report = report
             self.render_report(report)
+            if rechecking_install:
+                self.status.set("依赖安装完成，复查结果已更新。")
         elif purpose == "ffmpeg":
             self.last_report = value
             self.last_comparison = None
@@ -547,8 +619,16 @@ class Desktop:
         environment = report["environment"]
         python = environment["version"]
         version = f"Python {python}" if python != UNKNOWN else "未找到本机 Python"
-        self.label(lead, f"本次检查环境  {version}", bg="#E4F0E8", color=ACCENT, bold=True).pack(anchor="w", pady=(9, 0))
-        if environment["executable"] != UNKNOWN:
+        uses_python = selected is not None and selected["kind"] in {"default", "cpu", "gpu", "python_script"}
+        if uses_python:
+            self.label(lead, f"本次检查环境  {version}", bg="#E4F0E8", color=ACCENT, bold=True).pack(anchor="w", pady=(9, 0))
+        requirement = report["python"]
+        if uses_python and requirement["source"] == "README.md" and requirement["status"] == "satisfied":
+            self.label(
+                lead, f"当前版本符合 README 的 Python 要求（{requirement['requires_python']}）",
+                bg="#E4F0E8", color=MUTED, wrap=True,
+            ).pack(anchor="w", pady=(2, 0))
+        if uses_python and environment["executable"] != UNKNOWN:
             selection = "手动选择" if environment["selection"] == "selected" else "自动识别"
             source = environment.get("selection_source")
             if source and source != "explicit":
@@ -615,6 +695,11 @@ class Desktop:
             row = tk.Frame(frame, bg=PAPER)
             row.pack(fill="x", pady=(7, 0))
             self.label(row, item["title"], bold=True, bg=PAPER).pack(side="left", anchor="w")
+            plan = item.get("install_plan")
+            if plan:
+                progress_area = tk.Frame(frame, bg=PAPER)
+                self.button(row, "安装依赖", lambda value=plan, area=progress_area: self.confirm_install(value, area),
+                            primary=True, track=False).pack(side="right")
             if item["url"]:
                 self.button(
                     row, item["label"], lambda url=item["url"]: webbrowser.open(url), track=False
@@ -622,8 +707,17 @@ class Desktop:
             self.label(frame, item["detail"], bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(2, 0))
             if not item["url"] and item["source"] != "README.md":
                 self.label(frame, item["source"], bg=PAPER, color=MUTED, size=9, wrap=True).pack(anchor="w")
+            if plan:
+                progress_area.pack(fill="x")
             controls = tk.Frame(frame, bg=PAPER)
             controls.pack(fill="x", pady=(3, 0))
+            if plan:
+                self.expand_section(
+                    frame, "查看将安装的依赖",
+                    lambda parent, value=plan: self.label(
+                        parent, "\n".join(value["packages"]), size=10, bg=PAPER, color=MUTED, wrap=True,
+                    ).pack(anchor="w"),
+                )
             if item.get("command"):
                 self.button(
                     controls, f"复制 {SHELL} 命令",
@@ -654,6 +748,66 @@ class Desktop:
         self.root.clipboard_clear()
         self.root.clipboard_append(command)
         self.status.set(f"命令已复制。打开 {SHELL}，粘贴并执行。")
+
+    def confirm_install(self, plan, progress_area):
+        if str(self.entry.cget("state")) == "disabled":
+            return
+        packages = plan["packages"]
+        preview = "\n".join(packages[:8])
+        if len(packages) > 8:
+            preview += f"\n另有 {len(packages) - 8} 项直接依赖"
+        if messagebox.askokcancel(
+            "安装 Python 依赖",
+            f"{plan['repository']} · Python {plan['version']}\n"
+            f"依据 {plan['manifest']}，从 PyPI 下载以下包及所需依赖到项目专用虚拟环境。\n\n{preview}",
+            parent=self.root,
+        ):
+            self.start_dependency_install(plan, progress_area)
+
+    def start_dependency_install(self, plan, progress_area, source_packages=()):
+        self.install_context = (plan, progress_area, source_packages)
+        for child in progress_area.winfo_children():
+            if child in self.wrap_labels:
+                self.wrap_labels.remove(child)
+            child.destroy()
+        label = self.label(progress_area, "", bg=PAPER, color=ACCENT, size=10, wrap=True)
+        label.pack(anchor="w", pady=(6, 3))
+        bar = ttk.Progressbar(progress_area, orient="horizontal", mode="determinate")
+        bar.pack(fill="x")
+        self.install_progress = (label, bar)
+        self.update_install_progress("第 1 步 / 共 4 步 · 正在创建 Python 虚拟环境", None)
+
+        def progress(caption, percent):
+            self.events.put(("install_progress", (caption, percent)))
+
+        self.work("正在安装 Python 依赖…", "install",
+                  lambda: install_dependencies(plan, progress, source_packages=source_packages))
+
+    def update_install_progress(self, caption, percent):
+        if self.install_progress is None:
+            return
+        label, bar = self.install_progress
+        if percent is None:
+            label.configure(text=caption)
+            if str(bar.cget("mode")) != "indeterminate":
+                bar.configure(mode="indeterminate")
+                bar.start(70)
+        else:
+            label.configure(text=f"{caption}（当前文件 {percent}%）")
+            if str(bar.cget("mode")) != "determinate":
+                bar.stop()
+                bar.configure(mode="determinate")
+            bar.configure(value=percent)
+
+    def finish_install_progress(self, caption=None):
+        if self.install_progress:
+            label, bar = self.install_progress
+            bar.stop()
+            if caption:
+                bar.pack_forget()
+                label.configure(text=caption)
+        self.install_progress = None
+        self.install_rechecking = False
 
     def recheck_solution_environment(self, executable):
         if str(self.entry.cget("state")) == "disabled":
@@ -795,8 +949,13 @@ class Desktop:
             summaries.append(summary)
         if not portable:
             summaries.extend(group["text"] for group in blockers[1:2])
+        verified = (option.get("dependency_source") or {}).get("verified")
+        if verified:
+            summaries.append(f"已核实当前 Python 环境中的 {verified} 项声明依赖。")
         for text in summaries:
             self.label(frame, text, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(5, 0))
+        for note in option.get("notes", []):
+            self.label(frame, note, bg=PAPER, color=MUTED, wrap=True).pack(anchor="w", pady=(5, 0))
         if any(item["kind"] == "dependency" for item in option["blockers"] + option["pending"]):
             self.button(frame, "切换 Python 环境", self.choose_python, track=False).pack(anchor="w", pady=(5, 0))
         if ffmpeg and ffmpeg["status"] != "satisfied":
@@ -812,6 +971,12 @@ class Desktop:
             seen.add((option["source"], option.get("line")))
             self.evidence(details, github, option["source"], option.get("line"))
         portable = option.get("portable")
+        python = report["python"]
+        if not portable and python["source"] == "README.md" and python["status"] == "satisfied":
+            location = (python["source"], python["line"])
+            if location not in seen:
+                self.evidence(details, github, *location, caption="Python 版本要求")
+                seen.add(location)
         if portable:
             python_source = portable["python_source"]
             location = (python_source["source"], python_source["line"])

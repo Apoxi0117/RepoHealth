@@ -141,6 +141,8 @@ def print_run_plan(plan):
         if dependency:
             origin = f"  {source_location(dependency)}" if "source" in dependency else ""
             print(f"    Dependency manifest: {printable_text(dependency['manifest'])}{origin}")
+            if dependency.get("verified"):
+                print(f"    Verified declared dependencies: {dependency['verified']}")
         if "portable" in option:
             portable = option["portable"]
             scope = "Bundled Python" if portable["python"] == "bundled" else "Standalone executable"
@@ -151,6 +153,8 @@ def print_run_plan(plan):
         for label, findings in (("Blocker", option["blockers"]), ("Verify", option["pending"])):
             for finding in findings:
                 print(f"    {label}  {source_location(finding)}  {printable_text(finding['reason'])}")
+        for note in option.get("notes", []):
+            print(f"    {printable_text(note)}")
 
 
 def inspect_command(argv):
@@ -189,16 +193,18 @@ def inspect_command(argv):
         print(f"GitHub revision: {inspection['github']['revision']}")
         for warning in inspection["github"]["warnings"]:
             print(f"  {printable_text(warning)}")
-    if "environment" in inspection:
+    if python.get("applicable", True) and "environment" in inspection:
         print(f"Python executable checked: {printable_text(inspection['environment']['executable'])}")
-    print(f"Python compatibility: {python['status']}")
-    print(f"Current Python: {python['current_version']}")
-    print(f"Required Python: {printable_text(python['requires_python'])} ({python['source']})")
-    if "reason" in python:
-        print(python["reason"])
+    if python.get("applicable", True):
+        print(f"Python compatibility: {python['status']}")
+        print(f"Current Python: {python['current_version']}")
+        print(f"Required Python: {printable_text(python['requires_python'])} ({source_location(python)})")
+        if "reason" in python:
+            print(python["reason"])
     print_run_plan(inspection["run_plan"])
     print_runtime_modes(inspection["runtime_modes"])
-    print_dependency_checks(inspection["dependency_check"])
+    if python.get("applicable", True):
+        print_dependency_checks(inspection["dependency_check"])
     print_hardware_checks(inspection["hardware_evidence"], inspection["hardware_checks"])
     print("Runtime verification: not run (static checks only)")
     return 0

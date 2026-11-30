@@ -4,7 +4,8 @@ from shlex import quote as shell_quote
 from urllib.parse import quote, unquote, urlsplit
 
 from .github import CONNECTION_ERRORS
-from .solutions import install_solution, mac_path
+from .hardware import UNKNOWN
+from .solutions import install_solution, mac_path, windows_path
 
 NAMES = {
     "Source installation": "源码安装",
@@ -80,8 +81,9 @@ def preferred_option(plan):
         if choice is not None:
             return choice
     rank = {"checks_passed": 0, "needs_verification": 1, "blocked": 2}
-    candidates = [option for option in options if option["kind"] != "portable"]
-    return min(candidates or options, key=lambda option: (
+    detected = [option for option in options if option["kind"] not in {"unidentified", "unsupported"}] or options
+    candidates = [option for option in detected if option["kind"] != "portable"]
+    return min(candidates or detected, key=lambda option: (
         rank[option["status"]], len(option["blockers"]), len(option["pending"]),
     ), default=None)
 
@@ -103,7 +105,27 @@ def next_steps(report, selected=None):
         selected = preferred_option(plan)
     if selected is None:
         return []
+    if selected["kind"] == "python_script" and report["python"]["current_version"] != UNKNOWN:
+        return []
+    if selected["kind"] in {"unidentified", "unsupported"}:
+        if selected["kind"] == "unidentified" and github and github.get("warnings"):
+            return [action(None, "重新读取项目文件", selected["pending"][0]["reason"], selected)]
+        return []
+    if selected["kind"] in {"docker", "node"}:
+        guidance = {
+            "node": ("准备 Node.js", "https://nodejs.org/en/download", "Node.js 官方下载"),
+            "docker": ("安装 Docker", "https://docs.docker.com/desktop/", "Docker Desktop 官方下载"),
+            "docker_compose": ("启用 Docker Compose", "https://docs.docker.com/compose/install/", "Compose 安装说明"),
+            "docker_engine": ("启动本机 Docker", None, "查看容器配置"),
+        }
+        return [
+            action(github, guidance[item["kind"]][0], item["reason"], item,
+                   guidance[item["kind"]][2], guidance[item["kind"]][1])
+            for item in selected["blockers"] if item["kind"] in guidance
+        ]
     if selected["status"] == "checks_passed" and selected["kind"] != "default":
+        if report["python"].get("declaration_status") == "not_declared":
+            return []
         return [action(
             github, f"先尝试 {option_name(selected['name'])}",
             "按项目说明启动。当前检查已经通过，启动结果还需要实际验证。",
@@ -136,6 +158,19 @@ def next_steps(report, selected=None):
 
     steps = []
     blockers = selected["blockers"]
+    environment = report.get("environment", {})
+    parse_path = mac_path if mac else windows_path
+    base = environment.get("base_executable") or environment.get("executable")
+    home = environment.get("solution_home")
+    packages = selected.get("install_requirements")
+    install_plan = None
+    if (packages and report["python"].get("status") != "unsatisfied"
+            and environment.get("version", UNKNOWN) != UNKNOWN and parse_path(base) and parse_path(home)):
+        install_plan = {
+            "repository": report["repository"], "python": base, "home": home,
+            "version": environment["version"], "packages": packages,
+            "manifest": selected["dependency_source"]["manifest"],
+        }
     python = next((item for item in blockers if item["kind"] == "python"), None)
     if python:
         info = report["python"]
@@ -149,9 +184,15 @@ def next_steps(report, selected=None):
         item.update(operation="select_python", manual_url=f"https://www.python.org/downloads/{platform_download}/",
                     manual_label="Python 官方下载")
         steps.append(item)
-    elif any(item["kind"] == "python" for item in selected["pending"]):
+    elif not install_plan and any(item["kind"] == "python" for item in selected["pending"]):
         manifest_status = report["python"].get("manifest_status")
-        if manifest_status in CONNECTION_ERRORS | {"rate_limited", "skipped_after_rate_limit", "http_error"}:
+        if report["python"].get("current_version") == UNKNOWN:
+            platform_download = "macos" if mac else "windows"
+            item = action(None, "选择 Python 环境", "程序未找到可检查的 Python 环境。", {"source": "README.md"})
+            item.update(operation="select_python", manual_url=f"https://www.python.org/downloads/{platform_download}/",
+                        manual_label="Python 官方下载")
+            steps.append(item)
+        elif manifest_status in CONNECTION_ERRORS | {"rate_limited", "skipped_after_rate_limit", "http_error"}:
             steps.append(action(
                 github, "重新读取项目的 Python 要求",
                 "这次未能从 GitHub 读取项目声明。等网络恢复或限流结束后，点「重新检查」。",
@@ -200,6 +241,14 @@ def next_steps(report, selected=None):
     if dependency_conflict and len(steps) < 2:
         detail = (f"当前环境缺少 {len(packages)} 项依赖。" if packages
                   else "当前环境有依赖版本不符合要求。")
+        if install_plan:
+            if report["python"]["status"] == UNKNOWN:
+                detail += f"项目的 Python 版本范围暂未确认，将用当前的 Python {install_plan['version']} 尝试安装。"
+            detail += "安装到项目专用的虚拟环境，完成后自动复查。"
+            source = {"source": install_plan["manifest"]}
+            steps.append(dict(action(github, "补齐 Python 依赖", detail, source, "查看依赖清单"),
+                              install_plan=install_plan))
+            return steps
         solution = install_solution(report, selected)
         item = action(
             github, "补齐 Python 依赖",
@@ -242,6 +291,8 @@ def next_steps(report, selected=None):
             driver, "查找 NVIDIA 驱动", "https://www.nvidia.com/Download/index.aspx",
         )]
     if selected["status"] == "checks_passed":
+        if report["python"].get("declaration_status") == "not_declared":
+            return []
         return [action(github, "查看项目的启动方式", "已纳入的检查通过，可以按说明验证实际启动。", install)]
     if blockers:
         return [action(github, "先解决已确认的阻碍", "展开上方方案查看原因，再按项目说明处理。", install)]
