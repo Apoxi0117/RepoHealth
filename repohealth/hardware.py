@@ -187,6 +187,8 @@ def find_tool(name):
         directories.append(Path(os.environ["SystemRoot"]))
     elif name == "nvcc.exe" and os.environ.get("CUDA_PATH"):
         directories.append(Path(os.environ["CUDA_PATH"]) / "bin")
+    elif name == "docker.exe" and os.environ.get("ProgramFiles"):
+        directories.append(Path(os.environ["ProgramFiles"]) / "Docker" / "Docker" / "resources" / "bin")
     directories.extend(Path(entry.strip('"')) for entry in os.get_exec_path() if entry)
 
     for directory in directories:
@@ -212,7 +214,7 @@ def run_tool(name, *args, timeout=5):
     return run_executable(executable, *args, timeout=timeout)
 
 
-def run_executable(executable, *args, timeout=5):
+def run_executable(executable, *args, timeout=5, env=None):
     if executable.parent.name.lower() == "windowsapps":
         return None
     try:
@@ -223,6 +225,7 @@ def run_executable(executable, *args, timeout=5):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
+            env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
     except (OSError, subprocess.TimeoutExpired):

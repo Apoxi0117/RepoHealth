@@ -56,7 +56,7 @@ def test_remote_snapshot_fetches_only_relevant_text(tmp_path, monkeypatch):
     monkeypatch.setattr(github, "fetch_file", fetch)
     snapshot = github.stage_repository("owner/repo", tmp_path)
     assert set(snapshot["files"]) == set(files)
-    assert set(requested) == set(files) | {"pyproject.toml", "requirements.txt"}
+    assert set(requested) == set(files) | {"pyproject.toml", "requirements.txt", *github.RUNTIME_FILES}
     assert (tmp_path / "constraints" / "extra.in").read_bytes() == b"example>=2\n"
 
 

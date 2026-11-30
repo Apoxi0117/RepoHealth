@@ -12,9 +12,10 @@ from tempfile import TemporaryDirectory
 from packaging.utils import canonicalize_name
 
 from . import macos
-from .github import stage_repository
+from .github import stage_python_scripts, stage_repository
 from .hardware import UNKNOWN, detect_hardware, find_tool, is_local_drive, run_executable, run_tool
 from .inspection import inspect_repository, repository_directory
+from .installer import READY, prepared_python, prepared_root
 from .manifests import read_manifest
 from .run_plan import first_runnable_option, plan_status, system_tool_findings, tools_for_option
 from .solutions import environment_label, solution_python, windows_path
@@ -68,6 +69,7 @@ if implementation.releaselevel != 'final':
 print(json.dumps({
     'version': platform.python_version(),
     'executable': str(executable),
+    'base_executable': sys._base_executable or str(executable),
     'environment_root': str(root),
     'isolated': configured is not None or (root / 'conda-meta').is_dir(),
     'packages': packages,
@@ -167,17 +169,40 @@ def solution_home():
 
 def managed_pythons(repository, base_choices):
     """Find environments created by our install commands for this project."""
-    if sys.platform != "win32" or not repository:
+    if not repository:
         return []
     home = solution_home()
+    prepared = []
+    for base in base_choices:
+        root = prepared_root(repository, base["path"], home)
+        if root is None:
+            continue
+        try:
+            if root.resolve() != root:
+                continue
+            for folder in root.glob("venv-*"):
+                if folder.resolve() != folder:
+                    continue
+                ready, _ = read_manifest(folder, READY)
+                config, _ = read_manifest(folder, "pyvenv.cfg")
+                candidate = local_python(prepared_python(folder)) if ready is not None and config is not None else None
+                if candidate:
+                    prepared.append((folder.stat().st_mtime, {
+                        "path": str(candidate), "label": "已准备的项目环境", "default": False, "project": True,
+                    }))
+        except (OSError, RuntimeError):
+            continue
+    prepared = [choice for _, choice in sorted(prepared, key=lambda item: item[0], reverse=True)]
+    if sys.platform != "win32":
+        return prepared
     root = windows_path(home)
     if root is None:
-        return []
+        return prepared
     root = Path(root) / "RepoHealth" / "Environments"
     try:
         resolved_root = root.resolve()
     except (OSError, RuntimeError):
-        return []
+        return prepared
     choices = {}
 
     def add(executable):
@@ -230,7 +255,7 @@ def managed_pythons(repository, base_choices):
             if expected and Path(expected).parent.parent == folder:
                 add(expected)
                 break
-    return list(choices.values())
+    return prepared + list(choices.values())
 
 
 def read_python(candidate):
@@ -270,8 +295,8 @@ def inspect_python(preferred=None, *, repository=None):
     else:
         candidates = sorted(available_pythons(), key=lambda item: not item["default"])
         active = os.environ.get("VIRTUAL_ENV")
-        active_binary = Path(active) / "Scripts" / "python.exe" if active else None
-        if sys.platform == "win32" and repository:
+        active_binary = prepared_python(Path(active)) if active else None
+        if repository:
             active_choices = [item for item in candidates if Path(item["path"]) == active_binary]
             candidates = active_choices + managed_pythons(repository, candidates) + [
                 item for item in candidates if Path(item["path"]) != active_binary
@@ -297,18 +322,23 @@ def inspect_python(preferred=None, *, repository=None):
             raise PackageNotFoundError(package)
         return installed[key]
 
-    environment = {
+    environment = python_environment(data, preferred, selection_source, installed is not None)
+    return environment, distribution_version, data["markers"] if data else {}
+
+
+def python_environment(data=None, preferred=None, selection_source="not_applicable", packages_checked=False):
+    return {
         "version": data["version"] if data else UNKNOWN,
         "executable": data["executable"] if data else UNKNOWN,
+        "base_executable": data.get("base_executable", data["executable"]) if data else UNKNOWN,
         "root": data["environment_root"] if data else UNKNOWN,
         "selection": "selected" if preferred else "automatic",
         "selection_source": selection_source,
-        "packages_checked": installed is not None,
+        "packages_checked": packages_checked,
         "isolated": bool(data and data.get("isolated")),
         "platform": "macos" if sys.platform == "darwin" else "windows",
         "solution_home": solution_home(),
     }
-    return environment, distribution_version, data["markers"] if data else {}
 
 
 def inspect_target(target, *, remote=False, python_executable=None):
@@ -318,19 +348,26 @@ def inspect_target(target, *, remote=False, python_executable=None):
         with TemporaryDirectory(prefix="repohealth-github-") as directory:
             path = Path(directory)
             github = stage_repository(target, path)
-            environment, distribution_version, markers = inspect_python(python_executable, repository=github["name"])
             hardware = detect_hardware(Path.home())
-            results = inspect_repository(
-                path, environment["version"], distribution_version, markers, file_status=github.get("file_status"),
-                computer=hardware,
-            )
+            def inspect_snapshot():
+                return inspect_repository(
+                    path, file_status=github.get("file_status"), computer=hardware,
+                    python_provider=lambda: inspect_python(python_executable, repository=github["name"]),
+                )
+
+            results = inspect_snapshot()
+            if results["run_plan"]["options"][0]["kind"] == "unidentified":
+                stage_python_scripts(github, path)
+                results = inspect_snapshot()
         results["github"] = github
         results["repository"] = github["name"]
     else:
         path = repository_directory(target)
-        environment, distribution_version, markers = inspect_python(python_executable, repository=str(path))
         hardware = detect_hardware(path)
-        results = inspect_repository(path, environment["version"], distribution_version, markers, computer=hardware)
+        results = inspect_repository(
+            path, computer=hardware, python_provider=lambda: inspect_python(python_executable, repository=str(path)),
+        )
+    environment = results.get("environment") or python_environment()
     hardware["python_version"] = environment["version"]
     results["computer"] = hardware
     results["environment"] = environment

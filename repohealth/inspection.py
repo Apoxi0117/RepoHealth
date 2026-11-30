@@ -12,19 +12,22 @@ except ImportError:
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
-from .dependencies import check_project_dependencies, check_requirements
+from .dependencies import check_project_dependencies, check_requirements, included_path
 from .hardware import UNKNOWN, is_local_drive
 from .hardware_compatibility import check_hardware
 from .manifests import option_value, read_manifest, read_requirement_file
 from .portable import add_portable_options
-from .readme import possible_hardware_requirement, read_hardware_notes, read_markdown, requirements_section
-from .run_plan import build_run_plan
+from .project_types import detect_runtime_options, runtime_option
+from .python_scripts import inspect_scripts
+from .readme import (possible_hardware_requirement, read_hardware_notes, read_markdown,
+                     readme_python_requirements, requirements_section)
+from .run_plan import build_run_plan, plan_status, system_tool_findings, tools_for_option
 from .runtime_modes import summarize_modes
 from .solutions import named_installation
 from .system_tools import check_system_tools
 
 
-def check_python(project, project_error, version, manifest_status):
+def check_python(project, project_error, version, manifest_status, readme=None, readme_status="read"):
     result = {
         "source": "pyproject.toml [project].requires-python",
         "current_version": version,
@@ -32,10 +35,21 @@ def check_python(project, project_error, version, manifest_status):
         "status": UNKNOWN,
         "manifest_status": manifest_status,
     }
-    if project_error:
-        return dict(result, reason=project_error)
-    specifier, reason = python_requirement(project)
+    specifier, reason = (None, project_error) if project_error else python_requirement(project)
+    if manifest_status in {"missing", "not_declared"} or reason == "requires-python is missing.":
+        documented = readme_python_requirements(readme, sys.platform)
+        if len(documented) == 1:
+            (specifier, line), = documented.items()
+            result.update(source="README.md", line=line)
+        elif len(documented) > 1:
+            return dict(result, source="README.md", declaration_status="conflicting",
+                        reason="README 中有多个不同的 Python 版本范围。")
+        else:
+            status = "not_declared" if readme_status in {"read", "missing"} else "unknown"
+            return dict(result, reason=reason, declaration_status=status)
     if specifier is None:
+        if project_error:
+            return dict(result, reason=project_error)
         return dict(result, reason=reason, declaration_status={
             "requires-python is dynamic.": "dynamic",
             "requires-python is missing.": "not_declared",
@@ -125,9 +139,9 @@ def repository_directory(path):
     return directory
 
 
-def inspect_repository(path, python_version, distribution_version=None, marker_environment=None,
-                       *, file_status=None, computer=None):
-    """Report Python compatibility and locally verifiable dependency checks."""
+def inspect_repository(path, python_version=UNKNOWN, distribution_version=None, marker_environment=None,
+                       *, file_status=None, computer=None, python_provider=None):
+    """Identify run options and report each option's locally verifiable conditions."""
     directory = repository_directory(path)
     file_status = file_status or {}
     project, project_error, manifest_status = read_project(directory, file_status.get("pyproject.toml"))
@@ -138,7 +152,21 @@ def inspect_repository(path, python_version, distribution_version=None, marker_e
     if readme is None:
         readme_status = file_status.get("README.md", readme_status)
     evidence, modes, default_installations = read_hardware_notes(readme, readme_status)
-    python = check_python(project, project_error, python_version, manifest_status)
+    python = check_python(project, project_error, python_version, manifest_status, readme, readme_status)
+    declarations = default_installations + [item for mode in modes for item in mode["installations"]]
+    python_applies = (
+        project is not None or status == "read" or python["source"] == "README.md"
+        or any(item["kind"] == "requirements"
+               and (linked_path := included_path(directory, Path("README.md"), item["path"]))
+               and read_requirement_file(directory, linked_path)[1] == "read" for item in declarations)
+    )
+    environment = None
+    if python_applies and python_provider:
+        environment, distribution_version, marker_environment = python_provider()
+        python_version = environment["version"]
+        python = check_python(project, project_error, python_version, manifest_status, readme, readme_status)
+    if not python_applies:
+        python["applicable"] = False
     hardware_checks = check_hardware(evidence, computer)
     default_hardware = [
         check for check in hardware_checks if not modes and requirements_section(check["section"])
@@ -156,16 +184,55 @@ def inspect_repository(path, python_version, distribution_version=None, marker_e
             project, project_error, python_version, distribution_version, marker_environment
         ),
     }
-    runtime_modes = summarize_modes(modes, python, evidence, hardware_checks)
+    runtime_modes = summarize_modes(modes, python, evidence, hardware_checks) if python_applies else {
+        "modes": [], "unassigned_hardware": [],
+    }
     system_tools = check_system_tools(readme, modes)
-    run_plan = build_run_plan(
-        directory, python, dependency_check, runtime_modes, modes, default_installations,
-        evidence["source"], distribution_version, system_tools, marker_environment,
-        readme_status=readme_status, file_status=file_status, default_hardware=default_hardware,
-        hardware_requirement_lines=hardware_requirement_lines,
-    )
+    run_plan = {"options": [], "first_to_try": None}
+    if python_applies:
+        run_plan = build_run_plan(
+            directory, python, dependency_check, runtime_modes, modes, default_installations,
+            evidence["source"], distribution_version, system_tools, marker_environment,
+            readme_status=readme_status, file_status=file_status, default_hardware=default_hardware,
+            hardware_requirement_lines=hardware_requirement_lines,
+        )
+    run_plan["options"].extend(detect_runtime_options(directory, readme))
     add_portable_options(run_plan, directory, readme)
-    return {
+    scripts = inspect_scripts(directory, readme) if not run_plan["options"] else []
+    if scripts:
+        if python_provider:
+            environment, _, _ = python_provider()
+            python_version = environment["version"]
+        python = check_python(project, project_error, python_version, manifest_status, readme, readme_status)
+        entries = [script for script in scripts if script["entry"]]
+        for script in entries or scripts[:1]:
+            entry = script["entry"]
+            reason = ("已识别启动脚本，依赖和实际启动尚未验证。" if entry
+                      else "检测到 Python 文件，尚未从扫描范围内确认哪个文件负责启动。")
+            option = runtime_option("python_script", script["file"] if entry else "Python 脚本", script.get("source", script["file"]), [
+                ("script_scope", "pending", reason),
+            ])
+            if python_version == UNKNOWN:
+                option["pending"].append({
+                    "kind": "python", "source": option["source"], "reason": "未找到可检查的本机 Python。",
+                })
+            if "line" in script:
+                option["line"] = script["line"]
+            option["script_entry"] = entry
+            run_plan["options"].append(option)
+    if not run_plan["options"]:
+        incomplete = any(value not in {"read", "missing"} for value in file_status.values())
+        reason = ("这次有项目文件读取失败，重新检查可重试读取。"
+                  if incomplete else "已读取的说明和常见项目清单里没有可识别的运行入口。")
+        option = runtime_option("unidentified", "未识别运行方式", "README.md", [
+            ("runtime_unidentified", "pending", reason),
+        ])
+        blockers, pending = system_tool_findings(tools_for_option(system_tools, {"kind": "default"}))
+        option["blockers"].extend(blockers)
+        option["pending"].extend(pending)
+        option["status"] = plan_status(option["blockers"], option["pending"])
+        run_plan["options"].append(option)
+    report = {
         "repository": str(directory),
         "python": python,
         "requirements": summarize_requirements(lines, status),
@@ -178,3 +245,6 @@ def inspect_repository(path, python_version, distribution_version=None, marker_e
         "run_plan": run_plan,
         "runtime_verification": "not_run",
     }
+    if environment is not None:
+        report["environment"] = environment
+    return report

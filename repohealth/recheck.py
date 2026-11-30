@@ -26,7 +26,8 @@ def compare_reports(before, after):
     if new_github and (old_github.get("warnings") or new_github.get("warnings")):
         return {"status": "incomplete"}
     old_environment, new_environment = before["environment"], after["environment"]
-    if not old_environment["packages_checked"] or not new_environment["packages_checked"]:
+    if any(report.get("python", {}).get("applicable", True) and not environment["packages_checked"]
+           for report, environment in ((before, old_environment), (after, new_environment))):
         return {"status": "incomplete"}
 
     old_options = {option_key(item): item for item in before["run_plan"]["options"]}

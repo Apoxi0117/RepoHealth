@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repohealth"
-version = "0.3.0"
-description = "Check Python project requirements against your Windows or macOS computer."
+version = "0.4.0"
+description = "Check project requirements against your Windows or macOS computer."
 readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [

@@ -84,7 +84,7 @@ jobs:
           REPOHEALTH_MAC_ARCH: ${{ matrix.mac_arch }}
           REPOHEALTH_CODESIGN_IDENTITY: ${{ vars.REPOHEALTH_MAC_NOTARIZE == 'true' && vars.REPOHEALTH_MAC_SIGNING_IDENTITY || '' }}
         run: |
-          python -m pytest -q tests/test_macos.py tests/test_system_tools.py tests/test_next_steps.py tests/test_github.py
+          python -m pytest -q tests/test_macos.py tests/test_system_tools.py tests/test_next_steps.py tests/test_github.py tests/test_inspect.py tests/test_installer.py tests/test_project_types.py tests/test_python_scripts.py
           python -m repohealth --format json > hardware.json
           python -c 'import json, os; from pathlib import Path; report = json.loads(Path("hardware.json").read_text()); assert report["os"]["architecture"] == os.environ["REPOHEALTH_MAC_ARCH"]; assert isinstance(report["cpu"]["logical_cores"], int); assert isinstance(report["ram"]["total_bytes"], int); assert isinstance(report["disk"]["free_bytes"], int)'
           REPOHEALTH_PYTHON="$(command -v python)" bash Build-RepoHealth-Mac.command --no-open
@@ -161,17 +161,17 @@ jobs:
             --notes-file - <<'NOTES'
           ## 简体中文
 
-          - Windows 会自动找回此前为同一个项目创建的 Python 环境，避免重启后误报缺依赖。
-          - Mac 联网检查使用系统证书信任库。失败时可复制诊断或切换到本地文件夹。
-          - 核心检测区分远程文件缺失、网络故障和声明无效，修复 Windows 兼容模式下的系统版本识别。
+          - 先识别仓库的运行方式，再检查对应的 Python、Node.js 或 Docker 条件；没有标准清单时，也能查找独立 Python 脚本入口。
+          - 可从 README 读取明确的 Python 版本范围，并分别显示依赖检查结果和项目声明范围。
+          - Python 依赖可在应用内安装到项目专用环境，提供状态进度和自动复查。需要从源码构建时，会先请你确认。
 
-          Windows x64 下载 EXE。Mac 按芯片选择 ZIP，解压后打开 `RepoHealth.app`。未公证的 Mac 试用包首次打开可能被系统拦截。
+          Windows x64 下载 EXE。Mac 按芯片选择 ZIP，解压后打开 RepoHealth.app。未公证的 Mac 试用包首次打开可能被系统拦截。
 
           ## English
 
-          - Windows reuses the Python environment previously created for the same project.
-          - macOS uses the system trust store for GitHub HTTPS requests. If a check fails, copy the diagnostic or switch to a local folder.
-          - Core checks distinguish missing remote files, network errors, and invalid declarations, and detect the Windows version correctly in compatibility mode.
+          - Identify how a repository is meant to run, then check the relevant Python, Node.js, or Docker prerequisites. Standalone Python entry points can be detected even without a standard manifest.
+          - Read explicit Python version ranges from README documentation and report verified dependencies separately.
+          - Install Python dependencies into a project-specific environment, with progress and automatic rechecks. Source builds require confirmation.
 
-          Download the EXE for Windows x64. On Mac, choose the ZIP for your chip, extract it, and open `RepoHealth.app`. macOS may block the first launch of a preview that has not been notarized.
+          Download the EXE for Windows x64. On Mac, choose the ZIP for your chip, extract it, and open RepoHealth.app. macOS may block the first launch of a preview that has not been notarized.
           NOTES

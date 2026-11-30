@@ -4,9 +4,10 @@ from pathlib import Path
 
 from packaging.utils import canonicalize_name
 
-from .dependencies import check_requirements, included_path
+from .dependencies import check_requirements, included_path, install_requirements
 from .hardware import UNKNOWN
 from .manifests import read_requirement_file
+from .runtime_modes import python_mode_check
 
 ROOT_REQUIREMENTS = Path("requirements.txt")
 PROJECT_MANIFEST = Path("pyproject.toml")
@@ -200,9 +201,7 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
     analyzed = dict(base_groups)
     modes = runtime_modes["modes"] or [{
         "name": "Repository default", "kind": "default", "source": python["source"],
-        "checks": [dict(
-            python, kind="python", required=python["requires_python"], actual=python["current_version"]
-        ), *default_hardware],
+        "checks": [python_mode_check(python), *default_hardware],
     }]
     installations_by_line = {mode["line"]: mode["installations"] for mode in declarations}
     unassigned = runtime_modes["unassigned_hardware"]
@@ -222,6 +221,10 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
         if scoped_installations:
             pending.extend(review_shared_installations(root, default_installations, key, readme))
         dependency_source = None
+        packages = []
+        notes = []
+        if any(check["status"] == "not_declared" and check["kind"] == "python" for check in mode["checks"]):
+            notes.append("项目文件中未找到可比较的 Python 版本范围。")
         if key is not None:
             _, path = key
             if key not in analyzed:
@@ -235,8 +238,14 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
             group = analyzed[key]
             dependency_source = {"manifest": path.as_posix(), "status": group["status"], **origin}
             dependency_blockers, dependency_pending = dependency_findings(path, group)
+            if group["status"] == "checked" and not dependency_blockers and not dependency_pending:
+                verified = sum(check["status"] == "satisfied" for check in group["checks"])
+                if verified:
+                    dependency_source["verified"] = verified
             blockers.extend(dependency_blockers)
             pending.extend(dependency_pending)
+            if dependency_blockers and not any(item["kind"] == "dependency_source" for item in pending):
+                packages = install_requirements(group)
         elif mode["kind"] == "default":
             blockers.extend(shared_missing_dependencies(base_groups))
         if mode["kind"] == "default" and any(
@@ -253,5 +262,9 @@ def build_run_plan(root, python, dependency_check, runtime_modes, declarations, 
         option.update(
             status=plan_status(blockers, pending), dependency_source=dependency_source, blockers=blockers, pending=pending
         )
+        if packages:
+            option["install_requirements"] = packages
+        if notes:
+            option["notes"] = notes
         options.append(option)
     return {"options": options, "first_to_try": first_runnable_option(options, unassigned)}

@@ -1,5 +1,6 @@
 """Retrieve a bounded set of public GitHub documentation and dependency files."""
 
+import json
 import os
 import re
 import socket
@@ -14,10 +15,12 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_ope
 
 from .manifests import option_value, read_requirement_file
 from .portable import installation_links
+from .project_types import RUNTIME_FILES, manifest_links
+from .python_scripts import MAX_SCRIPT_BYTES, MAX_SCRIPTS, documented_scripts, script_candidate
 from .readme import read_hardware_notes, read_markdown
 
 REPO_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]{1,100}"
-HOSTS = {"github.com", "raw.githubusercontent.com"}
+HOSTS = {"github.com", "raw.githubusercontent.com", "api.github.com"}
 TEXT_DEPENDENCIES = {"", ".txt", ".in", ".pip", ".lock"}
 MAX_FILE_BYTES = 512 * 1024
 MAX_REQUESTS = 32
@@ -117,7 +120,7 @@ def mac_tls_context():
 
 def open_github(url, headers=None):
     host = urlsplit(url).hostname
-    stage = "repository discovery" if host == "github.com" else "file retrieval"
+    stage = {"github.com": "repository discovery", "api.github.com": "file listing"}.get(host, "file retrieval")
     redirects = GitHubRedirects(host, stage)
     request = Request(url, headers={"User-Agent": "RepoHealth/0.1", **(headers or {})})
     try:
@@ -230,11 +233,13 @@ def stage_repository(name, directory):
     readme = PurePosixPath("README.md")
     base = PurePosixPath("requirements.txt")
     queue = deque([(readme, readme), (PurePosixPath("pyproject.toml"), PurePosixPath("pyproject.toml")), (base, base)])
+    probes = deque((PurePosixPath(name), PurePosixPath(name)) for name in RUNTIME_FILES)
     seen, files, file_status, warnings, diagnostics = set(), {}, {}, [], []
     requests = 0
     stopped_on_rate_limit = False
-    while queue and requests < MAX_REQUESTS:
-        path, local = queue.popleft()
+    while (queue or probes) and requests < MAX_REQUESTS:
+        optional = not queue
+        path, local = (probes if optional else queue).popleft()
         key = path.as_posix()
         local_key = local.as_posix()
         if key in seen or local_key in files:
@@ -250,6 +255,8 @@ def stage_repository(name, directory):
                 diagnostics.append(error.diagnostic)
             if error.category == "rate_limited":
                 stopped_on_rate_limit = True
+                break
+            if optional and error.category in CONNECTION_ERRORS:
                 break
             continue
         if data is None:
@@ -276,12 +283,14 @@ def stage_repository(name, directory):
         target.write_bytes(data)
         files[local_key] = key
         file_status[local_key] = "read"
-        if local == readme:
-            text, status = read_markdown(directory, readme)
-            _, modes, root_installs = read_hardware_notes(text, status)
-            links = [(value, {".md"}) for value in installation_links(text)]
-            installs = root_installs + [item for mode in modes for item in mode["installations"]]
-            links.extend((item["path"], TEXT_DEPENDENCIES) for item in installs if item["kind"] == "requirements")
+        if local.suffix.lower() == ".md":
+            text, status = read_markdown(directory, local)
+            links = [(value, None) for value in manifest_links(text)]
+            if local == readme:
+                _, modes, root_installs = read_hardware_notes(text, status)
+                links.extend((value, {".md"}) for value in installation_links(text))
+                installs = root_installs + [item for mode in modes for item in mode["installations"]]
+                links.extend((item["path"], TEXT_DEPENDENCIES) for item in installs if item["kind"] == "requirements")
         elif path.suffix.lower() in TEXT_DEPENDENCIES:
             lines, _ = read_requirement_file(directory, local)
             links = []
@@ -294,15 +303,105 @@ def stage_repository(name, directory):
             links = []
         for value, suffixes in links:
             included = safe_path(path, value)
-            if included is not None and included.suffix.lower() in suffixes:
+            if included is not None and (suffixes is None or included.suffix.lower() in suffixes):
                 queue.append((included, included))
-    skipped = {local.as_posix() for path, local in queue if path.as_posix() not in seen and local.as_posix() not in files}
+    skipped = {local.as_posix() for path, local in (*queue, *probes)
+               if path.as_posix() not in seen and local.as_posix() not in files}
     if skipped:
         if stopped_on_rate_limit:
             file_status.update(dict.fromkeys(skipped, "skipped_after_rate_limit"))
             warnings.append("Remaining files were skipped after GitHub rate limited the inspection.")
-        else:
+        elif requests >= MAX_REQUESTS:
             file_status.update(dict.fromkeys(skipped, "request_limit"))
             warnings.append("Some files exceeded the inspection request limit.")
+        else:
+            file_status.update(dict.fromkeys(skipped, "skipped_after_connection_error"))
     return {"name": name, "revision": revision, "files": files, "file_status": file_status,
-            "warnings": warnings, "diagnostics": diagnostics}
+            "warnings": warnings, "diagnostics": diagnostics, "requests": requests}
+
+
+def root_python_files(name, revision):
+    host = "api.github.com"
+    stage = "file listing"
+    url = f"https://{host}/repos/{name}/git/trees/{revision}"
+    try:
+        with open_github(url, {"Accept": "application/vnd.github+json"}) as response:
+            data = response.read(MAX_FILE_BYTES + 1)
+    except HTTPError as error:
+        raise http_error(error, stage) from error
+    except (OSError, HTTPException) as error:
+        raise transport_error(error, host, stage) from error
+    if len(data) > MAX_FILE_BYTES:
+        raise GitHubError("The repository file listing exceeds the inspection limit.", "file_too_large",
+                          host=host, stage=stage)
+    try:
+        listing = json.loads(data)
+    except (ValueError, RecursionError):
+        listing = None
+    if not isinstance(listing, dict) or not isinstance(listing.get("tree"), list):
+        raise GitHubError("GitHub returned an unreadable repository listing.", host=host, stage=stage)
+    if listing.get("truncated"):
+        raise GitHubError("GitHub returned a truncated repository listing.", "file_too_large", host=host, stage=stage)
+    paths = []
+    for entry in listing["tree"]:
+        if not isinstance(entry, dict) or entry.get("mode") not in ("100644", "100755"):
+            continue
+        filename = entry.get("path")
+        if not isinstance(filename, str) or "/" in filename or "\\" in filename or not script_candidate(filename):
+            continue
+        path = safe_path(PurePosixPath("README.md"), filename)
+        if path is not None:
+            paths.append(path)
+    return sorted(paths, key=lambda path: (path.name != "__main__.py", path.name.casefold()))
+
+
+def stage_python_scripts(snapshot, directory):
+    """Use the remaining inspection budget on scripts only when no standard plan was found."""
+    name, revision = snapshot["name"], snapshot["revision"]
+    files, status = snapshot["files"], snapshot["file_status"]
+    candidates = {}
+    readme, _ = read_markdown(directory, "README.md")
+    for source, _, target in documented_scripts(directory, readme):
+        path = safe_path(PurePosixPath(source), target)
+        if path is not None and script_candidate(path.name):
+            candidates[path] = None
+    if snapshot["requests"] < MAX_REQUESTS and "rate_limited" not in status.values():
+        snapshot["requests"] += 1
+        try:
+            for path in root_python_files(name, revision):
+                candidates.setdefault(path, None)
+        except GitHubError as error:
+            status["repository file listing"] = error.category
+            snapshot["warnings"].append(str(error))
+            if error.diagnostic and error.diagnostic not in snapshot["diagnostics"]:
+                snapshot["diagnostics"].append(error.diagnostic)
+            if error.category == "rate_limited":
+                return
+    else:
+        return
+    remaining = min(MAX_SCRIPTS, MAX_REQUESTS - snapshot["requests"])
+    if len(candidates) > remaining:
+        status["script scan"] = "request_limit"
+    for path in list(candidates)[:remaining]:
+        snapshot["requests"] += 1
+        key = path.as_posix()
+        target = directory.joinpath(*path.parts)
+        if target.exists() or any(parent.is_file() for parent in target.parents):
+            continue
+        try:
+            content = fetch_file(name, revision, path)
+        except GitHubError as error:
+            status[key] = error.category
+            if error.category in CONNECTION_ERRORS | {"rate_limited"}:
+                snapshot["warnings"].append(str(error))
+                if error.diagnostic and error.diagnostic not in snapshot["diagnostics"]:
+                    snapshot["diagnostics"].append(error.diagnostic)
+                break
+            continue
+        if content is None or len(content) > MAX_SCRIPT_BYTES:
+            status[key] = "missing" if content is None else "file_too_large"
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        status[key] = "read"
+        files[key] = key

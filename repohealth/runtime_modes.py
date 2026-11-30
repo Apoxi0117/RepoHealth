@@ -28,8 +28,8 @@ def summarize_modes(declared_modes, python, evidence, hardware_checks):
     return {"modes": modes, "unassigned_hardware": unassigned}
 
 
-def summarize_mode(mode, python, source, mentions, hardware_by_line):
-    python_check = {
+def python_mode_check(python):
+    check = {
         "kind": "python",
         "source": python["source"],
         "status": python["status"],
@@ -37,8 +37,16 @@ def summarize_mode(mode, python, source, mentions, hardware_by_line):
         "actual": python["current_version"],
     }
     if "reason" in python:
-        python_check["reason"] = python["reason"]
-    checks = [python_check]
+        check["reason"] = python["reason"]
+    if "line" in python:
+        check["line"] = python["line"]
+    if python.get("declaration_status") == "not_declared" and python["current_version"] != UNKNOWN:
+        check["status"] = "not_declared"
+    return check
+
+
+def summarize_mode(mode, python, source, mentions, hardware_by_line):
+    checks = [python_mode_check(python)]
     for line in mode["hardware_lines"]:
         hardware_check = hardware_by_line.get(line)
         if hardware_check:

@@ -1,4 +1,4 @@
-"""Locate hardware-related README text for manual interpretation."""
+"""Locate documented setup requirements and hardware evidence."""
 
 import re
 
@@ -33,6 +33,26 @@ REQUIREMENTS_HEADING = re.compile(
     re.IGNORECASE,
 )
 REQUIREMENT_WORDS = re.compile(r"\b(?:requires?|required|must|minimum)\b|至少|最低|必须|需要", re.I)
+INSTALL_HEADING = re.compile(
+    r"(?:installation(?: guide)?|install(?:ation)? instructions|install|setup|getting started|"
+    r"prerequisites|(?:python |system )?requirements?|(?:install|run(?:ning)?) from source|"
+    r"安装(?:说明|步骤|要求)?|源码安装|从源码(?:安装|运行)|环境要求|运行要求|快速开始)",
+    re.I,
+)
+PLATFORM_HEADING = re.compile(
+    r"(?:(?:install(?:ation)?|setup|run(?:ning)?)\s+(?:on|for)\s+|在\s*)?"
+    r"(?P<platform>Windows|macOS|Linux)(?:\s*上(?:安装|运行))?",
+    re.I,
+)
+PYTHON_DECLARATION = re.compile(
+    r"(?:requires?\s+|use\s+|使用\s*|需要\s*|支持\s*)?Python\s*[:：]?\s*"
+    r"(?:(?P<lower>\d{1,2}\.\d{1,2})\s*(?:[-–—~～]|to|至|到)\s*(?:Python\s+)?"
+    r"(?P<upper_major>\d{1,2})\.(?P<upper_minor>\d{1,2})|"
+    r"(?P<minimum>\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)\s*(?:\+|or (?:later|newer)|及以上|或更高版本))"
+    r"(?:\s+is required|\s*执行以下命令)?[.]?",
+    re.I,
+)
+PYTHON_PLATFORMS = {"windows": "win32", "macos": "darwin", "linux": "linux"}
 
 
 def requirements_section(section):
@@ -98,6 +118,40 @@ def markdown_lines(text):
 
 def markdown_heading(line):
     return re.match(r"^ {0,3}(#{1,6})[ \t]+(.+?)\s*#*$", line)
+
+
+def readme_python_requirements(text, platform):
+    """Find explicit ranges and where they occur in installation prose."""
+    sections, requirements = [], {}
+    for number, line, language in markdown_lines(text or ""):
+        if language is not None or re.match(r"^(?: {4}|\t)", line):
+            continue
+        heading = markdown_heading(line)
+        if heading:
+            level, title = len(heading[1]), heading[2].strip()
+            while sections and sections[-1][0] >= level:
+                sections.pop()
+            system = PLATFORM_HEADING.fullmatch(title)
+            scope = PYTHON_PLATFORMS[system["platform"].lower()] if system else None
+            sections.append((level, scope, bool(system or INSTALL_HEADING.fullmatch(title))))
+            continue
+        if (not sections or not sections[-1][2] or any(level > 1 and not install for level, _, install in sections)
+                or any(scope and scope != platform for _, scope, _ in sections)):
+            continue
+        prose = re.sub(r"^\s*[-*]\s+", "", line).replace("**", "").replace("`", "")
+        for clause in re.split(r"[，。！？；;]|(?<=[.!?])\s+", prose):
+            match = PYTHON_DECLARATION.fullmatch(clause.strip())
+            if not match:
+                continue
+            if match["minimum"]:
+                requirement = f">={match['minimum']}"
+            else:
+                upper = int(match["upper_major"]), int(match["upper_minor"])
+                if tuple(map(int, match["lower"].split("."))) > upper:
+                    continue
+                requirement = f">={match['lower']},<{upper[0]}.{upper[1] + 1}"
+            requirements.setdefault(requirement, number)
+    return requirements
 
 
 def scan_hardware_notes(text):

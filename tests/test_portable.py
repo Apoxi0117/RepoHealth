@@ -95,7 +95,7 @@ def test_portable_support_denials_are_not_treated_as_available(tmp_path):
           "CPU-only execution is not supported.\n"
           "| Intel | [Archive](https://example.invalid/intel.zip) |\n")
     options = inspect_repository(tmp_path, "3.8.5")["run_plan"]["options"]
-    assert [option["portable"]["vendor"] for option in options[1:]] == ["intel"]
+    assert [option["portable"]["vendor"] for option in options] == ["intel"]
 
 
 def test_matching_windows_exe_is_separate_from_source_python(tmp_path, monkeypatch):
